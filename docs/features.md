@@ -10,7 +10,7 @@ Four parts pass their tests but still need a try in real use: hearing the Mac, u
 |---|---|---|---|
 | Live screen feed | Built | Captures the display all the time while it works, keeps the last few seconds in memory, and gives the model the frames that show a change. It waits for the screen to settle after a step. Apps you choose and private browser windows are left out. | `ScreenFeed`, `VideoSettings`, `WindowInfo` |
 | More than one display | Built | Works on one display and adds a small picture of each other one. The model can switch. | `DisplayInfo`, `thumbnail` |
-| Names and positions of controls | Partly | Reads the buttons, fields, menus and menu bar icons of the app in front, so a step can say `click "Save"`. Reads only the front window, not the whole tree of every app, and brings an app forward to use it. | `ControlReader`, `StatusItems`, `AppFinder` |
+| Names and positions of controls | Partly | Reads the buttons, fields, menus and menu bar icons of the app in front, so a step can say `click "Save"`. When a step moves a button that a later step clicks, the click follows it. Reads only the front window, not the whole tree of every app, and brings an app forward to use it. | `ControlReader`, `StatusItems`, `AppFinder` |
 | Hearing the Mac | Built | Turns speech the Mac plays into text, on the Mac, because most models can't take sound. | `MacSound` |
 | Recording | Built | Saves a video of each job, with the microphone or the Mac's sound if you like, split by time, with the log beside it. | `RecordingSettings`, `RecordingLog` |
 
@@ -19,8 +19,9 @@ Four parts pass their tests but still need a try in real use: hearing the Mac, u
 | Feature | Status | What OpenDive does | Code |
 |---|---|---|---|
 | Pointer, keyboard and system shortcuts | Built | Moves, clicks, drags, scrolls, types and presses any shortcut, including Mission Control and the like. | `Desktop`, `PointerPace`, `KeyLayout`, `SystemHotkey` |
-| Steps run as they are written | Built | Each line of the model's reply runs the moment it is complete. Long text is typed while it is still being written. You can change the request halfway. | `ActionReader`, `ActionParser`, `Action` |
-| Giving way to you | Built | Waits while you use the mouse or keyboard, stays out of password fields, and refuses steps planned before you clicked. A click that lands in another app ends that plan. | `InputWatch`, `QuietPeriods`, `OwnInput` |
+| Tool calls | Built | Works through the tool calling every model is trained for, so the server takes care of each model's own format. There are five tools in total. Everything done on the Mac is a list of steps for one of them, and steps that few jobs need are explained only when the model asks. Servers without tool calling, and Codex, get text commands instead. | `Tool`, `ToolCall`, `CallReader` |
+| Steps run as they are written | Built | Each step runs the moment it is complete, when the server sends calls bit by bit. Long text is typed while it is still being written. You can change the request halfway. | `StepReader`, `ActionReader`, `ActionParser`, `Action` |
+| Giving way to you | Built | Waits while you use the mouse or keyboard, stays out of password fields, and refuses steps planned before you clicked. A click that lands in another app, or opens a menu that wasn't in the picture, ends that plan. | `InputWatch`, `QuietPeriods`, `OwnInput` |
 | A pause before a click | Built | The model can announce a click with a countdown that you can skip or cancel. | `PendingClick`, `PendingClickView` |
 | Its own pointer | Built | Draws its own arrow, rings or flower, which can turn, and gives your pointer back afterwards. | `AgentPointer`, `PointerStyle`, `ArrowShape` |
 | Showing the current step | Built | Optional line on screen with the step being done. | `showsSteps` |
@@ -41,6 +42,7 @@ Four parts pass their tests but still need a try in real use: hearing the Mac, u
 | Tasks | Built | Keeps a list of tasks with their state and why they stopped, and offers to carry on with one that was interrupted. | `WorkStore`, `WorkTask`, `TaskAction` |
 | Notes and memory | Built | Notes for each task, and a memory that every conversation starts with. You can read and change them. | `FileAction`, `Patch`, `MemoryLimits`, `NotesView` |
 | History | Partly | Saves every request, reply and step, and lets the model search them. Pictures are never saved, so it can't look at an old screen again. | `HistoryQuery`, `HistoryAction`, `HistoryItem`, `Database` |
+| Asking you | Built | Asks when it needs something only you can know. Answers that stay true are saved, and given to the model when it asks again. | `Session`, `Tool` |
 | Instructions | Built | Tells the model which commands it can use, and adds your own instructions to every request. | `Instructions` |
 | Checking risky steps | Built | Off, ask you first, or let a model review the step and ask you when it objects. Off by default for now. | `RiskRules`, `SafetyReview`, `SafetyMode`, `SafetyStop` |
 

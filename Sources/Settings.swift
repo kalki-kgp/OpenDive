@@ -397,6 +397,12 @@ private struct ConnectionEditor: View {
       Text("Pixels").tag(Connection.Coordinates.pixels)
     }
     DisclosureGroup("More") {
+      if connection.kind != .codex {
+        Picker("Actions", selection: $connection.style) {
+          Text("Tool calls").tag(Connection.Style.tools)
+          Text("Text commands").tag(Connection.Style.lines)
+        }.help("Tool calls suit almost every model. Choose text commands for a server without them.")
+      }
       Picker("How thinking is set", selection: $connection.thinkingSwitch) {
         Text("Chat template").tag(Connection.ThinkingSwitch.template)
         Text("reasoning_effort").tag(Connection.ThinkingSwitch.effort)

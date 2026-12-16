@@ -55,6 +55,10 @@
       case "display": app.runner.choose(DisplayInfo.all().first { $0.number == Int(rest) })
       case "model":
         if let found = app.preferences.connections.first(where: { $0.name.localizedCaseInsensitiveContains(rest) }) { app.select(found.id) }
+      case "style":
+        if let i = app.preferences.connections.firstIndex(where: { $0.id == app.preferences.connection?.id }), let style = Connection.Style(rawValue: rest) {
+          app.preferences.connections[i].style = style
+        }
       case "set":
         // set KEY JSON, such as: set pointerStyle "bloom"
         let pair = rest.split(separator: " ", maxSplits: 1).map(String.init)

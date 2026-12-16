@@ -61,7 +61,7 @@ extension Array where Element == Substring {
 @MainActor func testSessions() async throws {
   func make(_ replies: [String], _ change: (inout Preferences) -> Void = { _ in }) throws -> (Session, FakeEngine, FakeHands) {
     var preferences = Preferences()
-    preferences.connections = [Connection(name: "Fake", contextWindow: 100_000, inputPrice: 1, cachedPrice: 0.1, outputPrice: 2)]
+    preferences.connections = [Connection(name: "Fake", style: .lines, contextWindow: 100_000, inputPrice: 1, cachedPrice: 0.1, outputPrice: 2)]
     change(&preferences)
     let engine = FakeEngine(replies)
     let hands = FakeHands()

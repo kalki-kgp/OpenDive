@@ -25,7 +25,8 @@ struct SpeechRequest: Equatable {
     // Words that are still changing may mean the speaker is mid-sentence, so wait a little longer.
     guard !text.isEmpty, time - heardAt >= (draft.isEmpty ? pause : pause * 1.8) else { return nil }
     defer { self = SpeechRequest() }
-    return text
+    // A cough or a breath can come out as a lone full stop. That must not interrupt anything.
+    return text.contains { $0.isLetter || $0.isNumber } ? text : nil
   }
 
   /// Words spoken to control OpenDive itself.

@@ -32,8 +32,10 @@ The model has to accept pictures. I ran the four jobs in the practice window wit
 
 | Model | Finished | Time for each job |
 |---|---|---|
-| DeepSeek V4.1 Flash, hosted | 4 of 4 | 2.5 to 10 seconds |
-| Qwen4 35B at 2.5 bits, on the Mac | 3 of 4 | 19 to 28 seconds |
+| DeepSeek V4.1 Flash, hosted, one round | 4 of 4 | 2.5 to 10 seconds |
+| Qwen4 35B at 2.5 bits, on the Mac, three rounds | 11 of 12 | 33 to 77 seconds |
+
+I measured DeepSeek before OpenDive used tool calls, and Qwen after. In the round Qwen missed, it set the volume to 68 when asked for about 70, then kept trying until OpenDive stopped it. Reading a new picture takes it about 10 seconds, which is most of the time.
 
 The small local model also gets harder jobs wrong. Asked for 15% of 360, it pressed the buttons for a different sum.
 
@@ -67,7 +69,7 @@ Everything is in `Sources`, with no packages to install.
 | Part | Files |
 |---|---|
 | The loop: look, ask, act, look again | `Session`, `Instructions` |
-| Reading the model's commands | `ActionParser`, `Action`, `Marks` |
+| What the model can do, and reading what it wrote | `Tools`, `ActionParser`, `Action`, `Marks` |
 | Seeing | `ScreenFeed`, `Controls`, `WindowOrder` |
 | Acting | `Runner`, `Desktop`, `Keyboard`, `InputWatch`, `AgentPointer` |
 | Models | `Connection`, `Engine`, `LocalServer`, `CodexEngine` |

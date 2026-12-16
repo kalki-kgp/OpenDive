@@ -26,6 +26,12 @@ struct Connection: Codable, Equatable, Identifiable {
   enum Thinking: String, Codable, CaseIterable { case off, low, medium, high }
   /// How a server is told how much to think. There is no standard for it.
   enum ThinkingSwitch: String, Codable, CaseIterable { case template, effort, none }
+  /// How the model says what to do: tool calls, which models are trained for, or one command per
+  /// line of text, for servers and programs without them.
+  enum Style: String, Codable, CaseIterable { case tools, lines }
+
+  /// Codex is a program, not a server, and only writes text.
+  var callsTools: Bool { kind != .codex && style == .tools }
 
   var id = UUID()
   var name: String
@@ -36,6 +42,7 @@ struct Connection: Codable, Equatable, Identifiable {
   var coordinates = Coordinates.thousand
   var thinking = Thinking.off
   var thinkingSwitch = ThinkingSwitch.template
+  var style = Style.tools
   /// Recent frames sent with each request. More frames show movement and cost more.
   var frames = 3
   var contextWindow = 128_000
@@ -85,7 +92,9 @@ struct Connection: Codable, Equatable, Identifiable {
       found.append(
         Connection(
           name: "GLM 5.4", url: "https://api.tokenfactory.eu-south1.nebius.com/v1", model: "zai-org/GLM-5.4",
-          key: .keychain("nebius-api-key"), coordinates: .pixels, contextWindow: 1_048_576, inputPrice: 1.4,
+          key: .keychain("nebius-api-key"), coordinates: .pixels,
+          // With thinking off it writes its thoughts into the reply and never gets to the call.
+          style: .lines, contextWindow: 1_048_576, inputPrice: 1.4,
           cachedPrice: 0.26, outputPrice: 4.4))
     }
     found += LocalServer.models().map { folder in

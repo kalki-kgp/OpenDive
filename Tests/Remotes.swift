@@ -17,7 +17,7 @@ import Network
   try await host.start(code: code, advertised: false)
   defer { host.stop() }
   let place = NWEndpoint.hostPort(host: "127.0.0.1", port: host.port!)
-  let model = Connection(name: "Fake", coordinates: .pixels)
+  let model = Connection(name: "Fake", coordinates: .pixels, style: .lines)
 
   // A wrong code never gets in
   let stranger = RemoteHands(endpoint: place, code: PairingCode.new()) { model }

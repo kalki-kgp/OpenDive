@@ -28,9 +28,11 @@ let suites: [(String, () async throws -> Void)] = [
   ("input", testInput),
   ("screen", testScreen),
   ("sessions", testSessions),
+  ("tools", testTools),
   ("remote", testRemote),
 ]
 
+setvbuf(stdout, nil, _IOLBF, 0)  // so a crash doesn't lose what was printed
 let wanted = Set(CommandLine.arguments.dropFirst())
 let began = Date()
 for (index, suite) in suites.enumerated() where wanted.isEmpty || wanted.contains(suite.0) {

@@ -15,7 +15,7 @@ struct CodexEngine: Engine {
 
   static func prompt(_ request: EngineRequest) -> String {
     var parts = [request.system]
-    for turn in request.turns { parts.append((turn.role == .user ? "USER:\n" : "YOU ANSWERED:\n") + turn.text) }
+    for turn in request.turns { parts.append((turn.role == .user ? "USER:\n" : "YOU ANSWERED:\n") + turn.plain) }
     return parts.joined(separator: "\n\n")
   }
 
