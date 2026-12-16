@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 /// Carries out the session's steps on this Mac.
@@ -27,6 +28,8 @@ import SwiftUI
   private var splitting: Task<Void, Never>?
   private var recordingNow: RecordingSettings?
   private var skipPause = false
+  private var pointerStart: (at: CGPoint, time: Double)?
+  private var awake: NSObjectProtocol?
   private let statusItems = StatusItems()
 
   init(_ preferences: Preferences) {
@@ -55,8 +58,9 @@ import SwiftUI
     watch.quiet = preferences.quiet
     guard watch.start() else { throw Problem("OpenDive can't tell when you use the mouse or keyboard. Turn its Accessibility permission off and on again.") }
     await desktop.configure(preferences.desktop, layout: .current())
+    if awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Working on a request") }
     let recording = preferences.recording.saves ? preferences.recording : nil
-    if !feed.isRunning || feed.settings != preferences.video || recording != recordingNow {
+    if !feed.isRunning || feed.settings != preferences.video || feed.hidden != preferences.hiddenApps || recording != recordingNow {
       let all = DisplayInfo.all()
       let at = CGEvent(source: nil)?.location ?? .zero
       let old = chosen ?? (feed.isRunning ? display?.id : nil)
@@ -75,7 +79,7 @@ import SwiftUI
     recordingNow = preferences.recording.saves ? preferences.recording : nil
     // Ready before the feed starts, so drawings show up in its pictures.
     _ = surfaces.overlay(target)
-    try await feed.start(target, preferences.video, drawings: surfaces.drawingWindows, recording: recordingNow)
+    try await feed.start(target, preferences.video, drawings: surfaces.drawingWindows, hiding: preferences.hiddenApps, recording: recordingNow)
     display = target
     splitting?.cancel()
     guard let options = recordingNow, options.splitMinutes > 0 else { return }
@@ -117,7 +121,7 @@ import SwiftUI
       space: PictureSpace(display: display.bounds, picture: newest.size, coordinates: connection.coordinates))
     let others = DisplayInfo.all().filter { $0.id != display.id }
     if preferences.video.showsOtherDisplays, connection.kind != .local {
-      for other in others { if let picture = await ScreenFeed.thumbnail(of: other) { look.thumbnails.append(picture) } }
+      for other in others { if let picture = await ScreenFeed.thumbnail(of: other, hiding: preferences.hiddenApps) { look.thumbnails.append(picture) } }
     }
     look.facts = await facts(look.space, display, others)
     return look
@@ -130,6 +134,10 @@ import SwiftUI
     if display.bounds.contains(pointer) {
       let spot = space.spot(pointer)
       place = "at \(Int(spot.x)),\(Int(spot.y))"
+    }
+    if IsSecureEventInputEnabled() { lines.append("A password field has the keyboard. Leave typing in it to the person.") }
+    if let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, preferences.hiddenApps.contains(id) {
+      lines.append("The person keeps \(front) private, so it isn't in the pictures. Don't use it.")
     }
     lines.append("In front: \(front). Pointer \(place). Time: \(Date.now.formatted(date: .abbreviated, time: .shortened)).")
     let held = await desktop.held
@@ -157,7 +165,10 @@ import SwiftUI
     let action = try await located(asked, look.space)
     if action.touchesMac {
       try await check(action, look)
-      if action.scope == .pointer || action.scope == .button { pointer.show(preferences.pointerStyle, from: home()) }
+      if action.scope == .pointer || action.scope == .button {
+        if pointerStart == nil { pointerStart = (await desktop.pointer, ProcessInfo.processInfo.systemUptime) }
+        pointer.show(preferences.pointerStyle, from: home())
+      }
       if preferences.showsSteps, let display { surfaces.overlay(display).step = Session.describe(action) }
     }
     let space = look.space
@@ -165,7 +176,11 @@ import SwiftUI
     case .move(let spot, let speed):
       let pointer = await desktop.pointer
       try await desktop.move(to: space.point(spot, from: pointer), speed: speed)
-    case .angle: return "This Mac's pointer can't be turned, so nothing changed."
+    case .angle(let degrees):
+      guard preferences.pointerStyle == .black || preferences.pointerStyle == .bloom else {
+        return "The macOS pointer can't be turned, so nothing changed."
+      }
+      pointer.turn(degrees)
     case .scroll(let dy, let dx): try await desktop.scroll(dy: dy, dx: dx)
     case .click(let button, let spot, let count):
       let pointer = await desktop.pointer
@@ -187,7 +202,7 @@ import SwiftUI
     case .press(let chord): try await desktop.press(chord)
     case .hold(let chord): try await desktop.hold(chord)
     case .hotkey(let key): try await desktop.press(key)
-    case .text(let text): try await desktop.type(text)
+    case .text(let text), .moreText(let text): try await desktop.type(text)
     case .release: await desktop.release()
     case .sleep(let milliseconds): try await Task.sleep(for: .milliseconds(milliseconds))
     case .wait(let time):
@@ -225,7 +240,8 @@ import SwiftUI
   // MARK: Finding controls by name
 
   private func controls() async -> [Control] {
-    guard let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    guard let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+      !preferences.hiddenApps.contains(app.bundleIdentifier ?? "")
     else { return [] }
     let (process, area) = (app.processIdentifier, display.bounds)
     let icons = statusItems.current(in: area)
@@ -285,7 +301,14 @@ import SwiftUI
   func letGo() async {
     await desktop.release()
     if let display { surfaces.rest(display) }
+    // Give the pointer back, unless the user has already taken it.
+    if let start = pointerStart, preferences.returnsPointer, watch.lastMoved() < pointerStart!.time {
+      CGWarpMouseCursorPosition(start.at)
+    }
+    pointerStart = nil
     pointer.hide()
+    if let awake { ProcessInfo.processInfo.endActivity(awake) }
+    awake = nil
     settle(false)
   }
 

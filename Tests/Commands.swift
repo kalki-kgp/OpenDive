@@ -96,5 +96,21 @@ func testCommands() async throws {
   if case .draw(let mark, _) = try ActionParser.parse("label \"Clock\" red : The time") {
     expect(mark.points.first?.name == "Clock" && mark.text == "The time" && mark.color == Tint("red"), "label a name")
   } else { expect(false, "label a name") }
+  expectEqual(try ActionParser.parse("click \"All Clear\" button 254,665"), .click(.left, at: Spot(x: 0, y: 0, name: "All Clear"), count: 1), "a whole line copied from the list")
+  var live = ActionReader(typesLive: true)
+  var typed: [String] = []
+  for piece in ["text The quick brown ", "fox jumps over the la", "zy dog\\n", "and runs\npress return\n"] {
+    for case .success(let action) in live.feed(piece) {
+      switch action {
+      case .text(let t), .moreText(let t): typed.append(t)
+      case .press: typed.append("<return>")
+      default: expect(false, "unexpected \(action)")
+      }
+    }
+  }
+  expect(typed.count > 2, "long text is typed while it's still being written")
+  expectEqual(typed.joined(), "The quick brown fox jumps over the lazy dog\nand runs<return>", "with nothing lost or doubled")
+  var whole = ActionReader()
+  expectEqual(whole.feed("text The quick brown fox jumps over the lazy").count, 0, "and only when that's on")
   expectProblem("an empty name") { _ = try ActionParser.parse("click \"\"") }
 }

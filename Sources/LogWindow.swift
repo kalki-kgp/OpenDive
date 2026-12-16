@@ -7,6 +7,7 @@ struct LogView: View {
   @State private var hidden: Set<Log.Kind> = []
   @State private var search = ""
   @State private var follows = true
+  @State private var pinned = false
   private var shown: [Log.Entry] {
     entries.filter { !hidden.contains($0.kind) && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search)) }
   }
@@ -45,6 +46,7 @@ struct LogView: View {
           Button("What’s Shown") { copy(shown.map(\.line).joined(separator: "\n")) }
           Button("Everything") { copy(Log.shared.everything()) }
         }
+        Toggle("Keep on Top", systemImage: "pin", isOn: $pinned).onChange(of: pinned) { app.windows.pin("log", pinned) }
         Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([Log.defaultFile]) }
         Button("Clear", systemImage: "trash") { Log.shared.clear() }
       }

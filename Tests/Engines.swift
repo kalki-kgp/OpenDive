@@ -25,6 +25,8 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
 }
 
 func testEngines() async throws {
+  expectEqual(
+    CodexEngine.reason("user\nhi\nERROR: You’ve hit your usage limit.\n"), "Codex: You’ve hit your usage limit.", "Codex's own words")
   let connection = Connection(name: "Test", url: "https://example.test/v1", model: "m")
   func engine(_ replies: [(Int, String)]) throws -> ChatEngine {
     var engine = try ChatEngine(connection, session: FakeServer.session(replies))

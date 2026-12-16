@@ -99,6 +99,8 @@ final class InputWatch: @unchecked Sendable {
     lock.withLock { activity.wait(for: scope, at: ProcessInfo.processInfo.systemUptime, quiet) }
   }
 
+  /// The last time the user moved the mouse, clicked or scrolled.
+  func lastMoved() -> Double { lock.withLock { max(activity.last[.pointer] ?? 0, activity.last[.click] ?? 0) } }
   /// The last time the user clicked or typed, which can change the screen. Moving the mouse or
   /// holding a modifier (as dictation apps ask for) does not count.
   func lastTaken() -> Double { lock.withLock { taken } }

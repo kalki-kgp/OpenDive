@@ -87,13 +87,16 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   private var nextID = 1
   private(set) var display: DisplayInfo?
   private(set) var settings = VideoSettings()
+  private(set) var hidden: Set<String> = []
+  /// The recording being made, so its log can be saved next to it.
+  private var file: (url: URL, began: Date)?
   var onFailure: (@Sendable (String) -> Void)?
 
   static var allowed: Bool { CGPreflightScreenCaptureAccess() }
   var isRunning: Bool { lock.withLock { stream != nil } }
 
   /// `drawings` are OpenDive's own windows the model should see: what it drew, never the composer.
-  func start(_ display: DisplayInfo, _ settings: VideoSettings, drawings: Set<CGWindowID> = [], recording options: RecordingSettings? = nil) async throws {
+  func start(_ display: DisplayInfo, _ settings: VideoSettings, drawings: Set<CGWindowID> = [], hiding hidden: Set<String> = [], recording options: RecordingSettings? = nil) async throws {
     await stop()
     let content: SCShareableContent
     do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) } catch {
@@ -102,8 +105,8 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     guard let source = content.displays.first(where: { $0.displayID == display.id }) else {
       throw Problem("Display \(display.number) is not connected.")
     }
-    let mine = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-    let filter = SCContentFilter(display: source, excludingApplications: settings.showsOpenDive ? [] : mine, exceptingWindows: content.windows.filter { drawings.contains($0.windowID) })
+    let filter = SCContentFilter(
+      display: source, excludingApplications: Self.leftOut(content, settings, hidden), exceptingWindows: content.windows.filter { drawings.contains($0.windowID) })
     let config = SCStreamConfiguration()
     let size = Self.size(of: display.bounds.size, width: settings.width)
     config.width = Int(size.width)
@@ -117,12 +120,18 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     config.excludesCurrentProcessAudio = false
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-    if let options { recording = try Self.record(stream, options) }
+    if let options { recording = try record(stream, options) }
     try await stream.startCapture()
     lock.withLock {
       self.stream = stream
       self.display = display
       self.settings = settings
+      self.hidden = hidden
+    }
+  }
+  private static func leftOut(_ content: SCShareableContent, _ settings: VideoSettings, _ hidden: Set<String>) -> [SCRunningApplication] {
+    content.applications.filter {
+      $0.processID == ProcessInfo.processInfo.processIdentifier ? !settings.showsOpenDive : hidden.contains($0.bundleIdentifier)
     }
   }
 
@@ -132,12 +141,11 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
       let source = content.displays.first(where: { $0.displayID == display.id })
     else { return }
-    let mine = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
     let shown = content.windows.filter { drawings.contains($0.windowID) }
-    try? await stream.updateContentFilter(SCContentFilter(display: source, excludingApplications: mine, exceptingWindows: shown))
+    try? await stream.updateContentFilter(SCContentFilter(display: source, excludingApplications: Self.leftOut(content, settings, hidden), exceptingWindows: shown))
   }
 
-  private static func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {
+  private func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {
     let folder = URL(filePath: NSString(string: options.folder).expandingTildeInPath, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let name = DateFormatter()
@@ -148,6 +156,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     config.outputFileType = .mp4
     let output = SCRecordingOutput(configuration: config, delegate: RecordingLog.shared)
     try stream.addRecordingOutput(output)
+    file = (config.outputURL, .now)
     Log.shared.add(.info, "Recording to \(config.outputURL.path(percentEncoded: false))")
     return output
   }
@@ -155,7 +164,15 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   func splitRecording(_ options: RecordingSettings) throws {
     guard let stream = lock.withLock({ self.stream }), let old = recording else { return }
     try stream.removeRecordingOutput(old)
-    recording = try Self.record(stream, options)
+    finishFile()
+    recording = try record(stream, options)
+  }
+
+  private func finishFile() {
+    guard let file else { return }
+    self.file = nil
+    let lines = Log.shared.all().filter { $0.time >= file.began }.map(\.line).joined(separator: "\n")
+    try? Data(lines.utf8).write(to: file.url.deletingPathExtension().appendingPathExtension("log"))
   }
 
   func stop() async {
@@ -170,6 +187,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       return stream
     }
     try? await old?.stopCapture()
+    finishFile()
   }
 
   static func size(of display: CGSize, width: Int) -> CGSize {
@@ -274,14 +292,15 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   }
 
   /// One small picture of another display.
-  static func thumbnail(of display: DisplayInfo, width: Int = 480) async -> Data? {
+  static func thumbnail(of display: DisplayInfo, hiding hidden: Set<String> = [], width: Int = 480) async -> Data? {
     guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
       let source = content.displays.first(where: { $0.displayID == display.id })
     else { return nil }
     let config = SCStreamConfiguration()
     let size = size(of: display.bounds.size, width: width)
     (config.width, config.height) = (Int(size.width), Int(size.height))
-    let filter = SCContentFilter(display: source, excludingWindows: [])
+    let filter = SCContentFilter(
+      display: source, excludingApplications: leftOut(content, VideoSettings(), hidden), exceptingWindows: [])
     guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
     return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.6])
   }

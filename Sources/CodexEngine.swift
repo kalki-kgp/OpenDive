@@ -62,7 +62,11 @@ struct CodexEngine: Engine {
     defer { try? input.close() }
     process.standardInput = input
     process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
+    let log = folder.appending(path: "log.txt")
+    files.createFile(atPath: log.path(percentEncoded: false), contents: nil)
+    let errors = try FileHandle(forWritingTo: log)
+    defer { try? errors.close() }
+    process.standardError = errors
 
     let deadline = ContinuousClock.now + .seconds(connection.replyTimeout)
     try process.run()
@@ -76,8 +80,15 @@ struct CodexEngine: Engine {
       throw error
     }
     guard process.terminationStatus == 0, let text = try? String(contentsOf: answer, encoding: .utf8), !text.isEmpty
-    else { throw Problem("Codex did not answer. Run “codex login status” to check the sign-in and plan usage.") }
+    else { throw Problem(Self.reason((try? String(contentsOf: log, encoding: .utf8)) ?? "")) }
     return text
+  }
+  /// Codex explains itself in its log, for example when the plan's usage has run out.
+  static func reason(_ log: String) -> String {
+    guard let line = log.split(separator: "\n").last(where: { $0.hasPrefix("ERROR:") }) else {
+      return "Codex did not answer. Run “codex login status” to check the sign-in."
+    }
+    return "Codex: " + line.dropFirst(6).trimmingCharacters(in: .whitespaces).prefix(300)
   }
 }
 

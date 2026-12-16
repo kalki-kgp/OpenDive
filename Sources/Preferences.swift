@@ -77,6 +77,12 @@ struct Preferences: Codable, Equatable {
   var instructions = ""
   var saveFolder = "~/Documents/OpenDive"
   var maxSteps = 60
+  /// The most one job may cost, in dollars. Zero means no limit.
+  var costLimit = 0.0
+  /// Apps left out of every picture, by bundle identifier.
+  var hiddenApps: Set<String> = []
+  /// Put the pointer back where it was once a job ends.
+  var returnsPointer = true
   /// Look once more before saying a job is finished.
   var checksResult = true
   /// Start a new context window when this much of it is used, in percent.

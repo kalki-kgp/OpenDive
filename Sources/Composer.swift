@@ -9,6 +9,7 @@ import SwiftUI
   private var content = CGSize(width: 600, height: 80)
   private var takesKeys = true
   private var dragStart: CGPoint?
+  private var swipe = 0.0
   static let margin = 30.0
 
   init(_ app: AppModel) {
@@ -54,6 +55,19 @@ import SwiftUI
     orderOut(nil)
     if shown { orderFrontRegardless() }
     takesKeys = true
+  }
+  /// Swiping up with two fingers puts the composer away.
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .scrollWheel, event.momentumPhase.isEmpty {
+      if event.phase == .began { swipe = 0 }
+      swipe += event.isDirectionInvertedFromDevice ? event.scrollingDeltaY : -event.scrollingDeltaY
+      if event.phase == .changed, swipe < -60, abs(event.scrollingDeltaX) < abs(event.scrollingDeltaY) {
+        swipe = .infinity
+        app.hide()
+        return
+      }
+    }
+    super.sendEvent(event)
   }
   override func cancelOperation(_ sender: Any?) { app.hide() }
 
@@ -152,10 +166,13 @@ struct ComposerView: View {
       TextField("", text: $app.draft, prompt: Text(prompt).foregroundStyle(.primary.opacity(0.55)), axis: .vertical)
         .textFieldStyle(.plain).font(.system(size: 19)).lineLimit(1...7).focused($focused)
         .onSubmit { app.submit() }
+        .onKeyPress(.upArrow) { app.draft.contains("\n") ? .ignored : app.recall(-1) ? .handled : .ignored }
+        .onKeyPress(.downArrow) { app.draft.contains("\n") ? .ignored : app.recall(1) ? .handled : .ignored }
         .onKeyPress(.escape) {
           app.hide()
           return .handled
         }
+      ThinkingGauge(app: app)
       Button { app.toggleVoice() } label: {
         if app.voiceState == .listening { VoiceBars(meter: app.voice.meter) } else {
           Image(systemName: app.voiceState == .muted ? "mic.slash" : "mic").font(.system(size: 18, weight: .medium)).frame(width: 24)
@@ -225,6 +242,7 @@ struct ComposerView: View {
     if runner.isChecking { return "Checking this step for safety" }
     if app.serverState == .starting { return "Loading the model" }
     if app.form == .voice, !app.heard.isEmpty { return app.heard }
+    if session.isSlow { return "Waiting for \(app.preferences.connection?.name ?? "the model")" }
     if session.state == .idle { return app.voiceState == .off ? "" : voiceText }
     if !session.status.isEmpty { return session.status }
     return session.isThinking ? "Thinking" : "Working"
@@ -279,7 +297,7 @@ struct ComposerView: View {
           switch notice.fix {
           case .openModels: Button("Choose") { app.windows.showSettings(app, page: .models) }.buttonStyle(.glass)
           case .openWelcome: Button("Set up") { app.windows.showWelcome(app) }.buttonStyle(.glass)
-          case .retry: Button("Try again") { app.retry() }.buttonStyle(.glass)
+          case .carryOn(let id): Button("Carry on") { app.carryOn(id) }.buttonStyle(.glass)
           case .none: EmptyView()
           }
         }
@@ -361,6 +379,32 @@ struct Shimmer: View {
                 .init(color: .primary.opacity(0.55), location: max(0, min(1, t + 0.25))),
               ], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(.primary.opacity(0.85)))
     }
+  }
+}
+
+/// How much the model thinks before it acts. Click to change, or ⌘1 to ⌘4.
+private struct ThinkingGauge: View {
+  @ObservedObject var app: AppModel
+  private static let levels = Connection.Thinking.allCases
+  private var level: Int { app.preferences.connection.flatMap { Self.levels.firstIndex(of: $0.thinking) } ?? 0 }
+  var body: some View {
+    Button { set((level + 1) % Self.levels.count) } label: {
+      HStack(alignment: .bottom, spacing: 2.5) {
+        ForEach(1..<Self.levels.count, id: \.self) { i in
+          Capsule().fill(.primary.opacity(i <= level ? 0.9 : 0.22)).frame(width: 3.5, height: 5 + Double(i) * 3.5)
+        }
+      }.frame(width: 22, height: 22).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).help("Thinking: \(Self.levels[level].rawValue)").accessibilityLabel("Thinking, \(Self.levels[level].rawValue)")
+    .background {
+      ForEach(Self.levels.indices, id: \.self) { i in
+        Button("") { set(i) }.keyboardShortcut(KeyEquivalent(Character(String(i + 1)))).opacity(0)
+      }
+    }
+  }
+  private func set(_ level: Int) {
+    guard let i = app.preferences.connections.firstIndex(where: { $0.id == app.preferences.connection?.id }) else { return }
+    app.preferences.connections[i].thinking = Self.levels[level]
   }
 }
 

@@ -29,6 +29,8 @@ struct Look {
   @Published private(set) var answer = ""
   @Published private(set) var problem: String?
   @Published private(set) var isThinking = false
+  /// The model hasn't said anything for a while.
+  @Published private(set) var isSlow = false
   @Published private(set) var used = TokenUse()
   @Published private(set) var contextUsed = 0
   @Published private(set) var cost = 0.0
@@ -159,6 +161,7 @@ struct Look {
     if window == nil { window = try store.startWindow(model: connection.name) }
     _ = try store.record(window: window!, task: taskID, role: "user", new)
 
+    let costBefore = cost
     var message = "REQUEST: \(new)"
     var acted: Double?
     var results: [String] = []
@@ -197,6 +200,10 @@ struct Look {
       lastSteps = reply.steps
       guard stuck < 6 else { throw Problem("OpenDive kept trying the same thing without any change, so it stopped.") }
 
+      let spent = cost - costBefore
+      if preferences.costLimit > 0, spent >= preferences.costLimit {
+        throw Problem("This job has cost \(spent.formatted(.currency(code: "USD").precision(.fractionLength(2)))), your limit for one job. Say “continue” to carry on.")
+      }
       message = Self.report(results, checking: reply.done != nil, stuck: stuck, left: preferences.maxSteps - step)
       if startNewWindow || contextUsed * 100 > connection.contextWindow * preferences.contextLimit {
         try renewWindow(connection)
@@ -262,9 +269,17 @@ struct Look {
     Log.shared.add(.request, "\(connection.name), \(look.frames.count) frames, \(turns.count / 2) earlier exchanges\n\(note)")
 
     isThinking = true
-    defer { if mine == revision { isThinking = false } }
+    let slow = Task {
+      try await Task.sleep(for: .seconds(10))
+      if mine == revision { isSlow = true }
+    }
+    defer {
+      slow.cancel()
+      if mine == revision { (isThinking, isSlow) = (false, false) }
+    }
     var reply = Reply()
-    var reader = ActionReader()
+    // The safety rules need to see a whole text before it's typed.
+    var reader = ActionReader(typesLive: preferences.safety == .off)
     var skipping = false
     var thought = ""
     let began = ContinuousClock.now
@@ -291,6 +306,8 @@ struct Look {
           reply.problems += 1
           reply.results.append("not understood: \(problem.text)")
           Log.shared.add(.problem, problem.text)
+          // The steps after a command that could not be read would start from the wrong place.
+          if !problem.isProse { skipping = true }
         case .success(let action): skipping = try await run(action, look, &reply, mine)
         }
       }
@@ -315,6 +332,8 @@ struct Look {
         if first {
           first = false
           latency = (ContinuousClock.now - began) / .seconds(1)
+          slow.cancel()
+          isSlow = false
         }
         reply.text += text
         if !skipping { try await take(reader.feed(text)) }
@@ -399,6 +418,12 @@ struct Look {
         if action.touchesMac, let picture = look.frames.last, reply.acted == nil, hands.userActed(since: picture.time) {
           throw Problem("The person used the Mac after this picture was taken, so it is out of date. Look again.")
         }
+        if case .moreText = action {
+          _ = try await hands.perform(action, in: look)
+          try check(mine)
+          reply.acted = ProcessInfo.processInfo.systemUptime
+          return false
+        }
         reply.steps.append(name)
         Log.shared.add(.action, name)
         let result = try await hands.perform(action, in: look)
@@ -465,6 +490,7 @@ struct Look {
     case .press(let chord): return "press \(keys(chord))"
     case .hold(let chord): return "hold \(keys(chord))"
     case .hotkey(let key): return "hotkey \(key.rawValue)"
+    case .moreText(let text): return "text \(text.prefix(80))"
     case .text(let text): return "text \(text.prefix(80).replacingOccurrences(of: "\n", with: "\\n"))"
     case .release: return "release"
     case .sleep(let ms): return "sleep \(Int(ms))"

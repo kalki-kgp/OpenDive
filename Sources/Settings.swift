@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsPage: String, CaseIterable, Identifiable {
   case general, models, voice, screen, control, safety, memory, recording, appearance, advanced
@@ -93,6 +94,21 @@ struct SettingsView: View {
       Toggle("Include small pictures of other displays", isOn: $app.preferences.video.showsOtherDisplays)
       Toggle("Let the model see OpenDive itself", isOn: $app.preferences.video.showsOpenDive)
     }
+    Section {
+      ForEach(Array(app.preferences.hiddenApps).sorted(), id: \.self) { id in
+        HStack {
+          Text(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id)
+          Spacer()
+          Button("Remove") { app.preferences.hiddenApps.remove(id) }
+        }
+      }
+      Button("Add an App…") {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.allowedContentTypes = [.applicationBundle]
+        if panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier { app.preferences.hiddenApps.insert(id) }
+      }
+    } header: { Text("Private apps") } footer: { Text("Windows of these apps never appear in the pictures the model gets.") }
     Section("Display to work on") {
       ForEach(DisplayInfo.all()) { display in
         HStack {
@@ -115,6 +131,7 @@ struct SettingsView: View {
       Number("Delay between typed letters (ms)", $app.preferences.desktop.textMilliseconds, 0...200)
       Number("How long keys are held (ms)", $app.preferences.desktop.pressMilliseconds, 5...200)
       Toggle("Keep the pointer out of the menu bar", isOn: $app.preferences.desktop.keepBelowMenuBar)
+      Toggle("Put the pointer back after a job", isOn: $app.preferences.returnsPointer)
       Toggle("Show each step on screen", isOn: $app.preferences.showsSteps)
     }
     Section {
@@ -511,6 +528,7 @@ private struct AdvancedPage: View {
   var body: some View {
     Section {
       Number("Most rounds in one job", $app.preferences.maxSteps.asDouble, 1...1000)
+      Number("Most one job may cost, in dollars (0 for no limit)", $app.preferences.costLimit, 0...1000)
       Number("Start a fresh context at (% used)", $app.preferences.contextLimit.asDouble, 10...95)
     }
     Section("Log") {

@@ -15,7 +15,7 @@ import SwiftUI
     case pill
   }
   struct Notice: Equatable {
-    enum Fix: Equatable { case openModels, openWelcome, retry, none }
+    enum Fix: Equatable { case openModels, openWelcome, carryOn(Int), none }
     var text: String
     var fix = Fix.none
   }
@@ -45,6 +45,10 @@ import SwiftUI
   private var resting: Task<Void, Never>?
   private var watching: Set<AnyCancellable> = []
   private var lastRequest = ""
+  /// Earlier requests, newest last, for the up and down arrows.
+  private var history = UserDefaults.standard.stringArray(forKey: "requests") ?? []
+  private var place: Int?
+  private var unsent = ""
 
   init() {
     var preferences = Preferences.load()
@@ -90,6 +94,9 @@ import SwiftUI
       if preferences.loadsModelAtLaunch { loadModel() }
     } else {
       windows.showWelcome(self)
+    }
+    if let id = store.interrupted.last, let task = try? store.task(id) {
+      notice = Notice(text: "“\(task.title)” was cut off when OpenDive last stopped.", fix: .carryOn(id))
     }
     Log.shared.add(.info, "OpenDive \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") started")
   }
@@ -165,11 +172,29 @@ import SwiftUI
     }
     notice = nil
     draft = ""
+    place = nil
     lastRequest = text
+    history.removeAll { $0 == text }
+    history = (history + [text]).suffix(50)
+    UserDefaults.standard.set(history, forKey: "requests")
     resting?.cancel()
     session.submit(text)
     if preferences.keepsFocusInApp { panel.giveUpFocus() }
     refresh()
+  }
+  func carryOn(_ id: Int) {
+    guard let task = try? store.task(id) else { return }
+    submit("Carry on with task \(id): \(task.title). Read its notes first if it has any, and look at what's already done.")
+  }
+  /// Steps through earlier requests. What was being written comes back at the end.
+  func recall(_ step: Int) -> Bool {
+    guard !history.isEmpty, place != nil || step < 0 else { return false }
+    if place == nil { unsent = draft }
+    let next = (place ?? history.count) + step
+    guard next >= 0 else { return true }
+    place = next < history.count ? next : nil
+    draft = place.map { history[$0] } ?? unsent
+    return true
   }
   func retry() {
     notice = nil
@@ -281,6 +306,9 @@ import SwiftUI
   func showWelcome(_ model: AppModel) {
     show("welcome", "Welcome to OpenDive", CGSize(width: 640, height: 560), model, resizes: false) { WelcomeView(app: model) }
   }
+  func isPinned(_ id: String) -> Bool { open[id]?.level == .floating }
+  /// Keeps a window above the others, to watch it while OpenDive works.
+  func pin(_ id: String, _ on: Bool) { open[id]?.level = on ? .floating : .normal }
   func closeWelcome() { open["welcome"]?.close() }
 
   private func show(_ id: String, _ title: String, _ size: CGSize, _ model: AppModel, resizes: Bool = true, @ViewBuilder _ content: () -> some View) {

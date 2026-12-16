@@ -4,7 +4,9 @@ import Foundation
 /// A problem worth showing to the user or sending back to the model, in plain words.
 struct Problem: LocalizedError, Equatable {
   let text: String
-  init(_ text: String) { self.text = text }
+  /// The line wasn't a command at all, so the model was probably just talking.
+  var isProse = false
+  init(_ text: String, isProse: Bool = false) { (self.text, self.isProse) = (text, isProse) }
   var errorDescription: String? { text }
 }
 
@@ -98,6 +100,8 @@ enum Action: Equatable {
   case clear(canvas: String?)
   case canvas(CanvasAction)
   case ink(InkAction)
+  /// The next words of a `text` command that is still being written.
+  case moreText(String)
   // Work
   case open(String)
   /// Look at, and act on, another display.
@@ -118,12 +122,11 @@ enum Action: Equatable {
     switch self {
     case .move, .angle, .scroll: .pointer
     case .click, .holdButton, .confirm: .button
-    case .press, .hold, .hotkey, .text, .open: .keyboard
+    case .press, .hold, .hotkey, .text, .moreText, .open: .keyboard
     case .draw, .erase, .clear, .canvas, .ink: .drawing
     default: .passive
     }
   }
-  /// Whether the action changes something outside OpenDive.
   /// Changes the picture without touching an app, so the result should be checked too.
   var needsALook: Bool {
     switch self {
@@ -131,6 +134,7 @@ enum Action: Equatable {
     default: false
     }
   }
+  /// Whether the action changes something outside OpenDive.
   var touchesMac: Bool { scope == .pointer || scope == .button || scope == .keyboard }
 }
 

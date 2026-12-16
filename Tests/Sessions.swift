@@ -160,6 +160,15 @@ extension Array where Element == Substring {
   expectEqual(hands.done.count, 13, "pressing an arrow key often is fine")
   expect(engine.requests[1].turns.last!.text.contains("ok: press down (12 times)"), "repeats are reported once")
 
+  (session, engine, hands) = try make(["press cmd+a\nclick button\ntext 360", "done Ok."])
+  session.submit("type 360")
+  await session.finish()
+  expectEqual(hands.done.count, 1, "steps after a command that can't be read don't run")
+  (session, engine, hands) = try make(Array(repeating: "click 1,1\ndone Ok.", count: 9)) { $0.costLimit = 0.002 }
+  session.submit("something expensive")
+  await session.finish()
+  expect(session.problem?.contains("your limit for one job") == true, "stops at the spending limit")
+
   // Drawing is checked like any other change
   (session, engine, hands) = try make(["circle 1,1,5 red\ndone Circled.", "done Circled it."])
   session.submit("circle the clock")

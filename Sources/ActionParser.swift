@@ -3,7 +3,10 @@ import Foundation
 /// Turns a streamed reply into actions, one line at a time, so the first step can run while the
 /// model is still writing the rest. Text blocks (`files write`, `files patch`) run until `END`.
 struct ActionReader {
+  /// Type the words of a `text` command while the model is still writing it.
+  var typesLive = false
   private var buffer = ""
+  private var isTyping = false
   private var block: (head: String, lines: [String])?
   private var finished = false
 
@@ -14,9 +17,28 @@ struct ActionReader {
     while let end = buffer.firstIndex(where: \.isNewline) {
       let line = String(buffer[..<end])
       buffer = String(buffer[buffer.index(after: end)...])
-      if let item = take(line) { out.append(item) }
+      if isTyping {
+        isTyping = false
+        if !line.isEmpty { out.append(.success(.moreText(ActionParser.unescape(line)))) }
+      } else if let item = take(line) {
+        out.append(item)
+      }
     }
+    if typesLive, block == nil, let words = readyWords() { out.append(.success(words)) }
     return out
+  }
+  /// Whole words only, so half an escape such as `\n` is never typed.
+  private mutating func readyWords() -> Action? {
+    let started = isTyping
+    if !started {
+      guard buffer.hasPrefix("text "), buffer.count > 5 else { return nil }
+    }
+    let text = started ? Substring(buffer) : buffer.dropFirst(5)
+    guard text.count >= 24, let gap = text.lastIndex(of: " "), gap > text.startIndex, text[..<gap].count >= 12 else { return nil }
+    let words = ActionParser.unescape(String(text[..<gap]))
+    buffer = String(text[gap...])
+    isTyping = true
+    return started ? .moreText(words) : .text(words)
   }
 
   /// Call once the reply has ended, to use a last line with no line break.
@@ -24,7 +46,12 @@ struct ActionReader {
     var out: [Result<Action, Problem>] = []
     let last = buffer
     buffer = ""
-    if let item = take(last) { out.append(item) }
+    if isTyping {
+      isTyping = false
+      if !last.isEmpty { out.append(.success(.moreText(ActionParser.unescape(last)))) }
+    } else if let item = take(last) {
+      out.append(item)
+    }
     if let open = block {
       block = nil
       out.append(.failure(Problem("“\(open.head)” has no END line, so it was not used.")))
@@ -168,7 +195,7 @@ enum ActionParser {
     case "done", "finish": return .done(rest.isEmpty ? nil : unquote(rest))
     default:
       if let kind = Mark.Kind(rawValue: verb) { return try mark(kind, rest) }
-      throw Problem("“\(String(line.prefix(60)))” is not a command.")
+      throw Problem("“\(String(line.prefix(60)))” is not a command.", isProse: true)
     }
   }
 
@@ -192,7 +219,10 @@ enum ActionParser {
     // The name can come first or after the button: click "Save", click right "notes.txt".
     if let quote = rest.firstIndex(where: quotes.contains), let (name, tail) = named(String(rest[quote...])) {
       at = try spot(name)
-      rest = rest[..<quote] + tail
+      // Small models copy the whole line from the list: "Save" button 512,300.
+      let kinds: Set<String> = ["button", "menu", "item", "field", "icon", "bar", "row", "link", "checkbox", "option", "pop-up", "text", "area", "slider", "tab"]
+      rest = rest[..<quote] + " " + tail.split(separator: " ").filter { !kinds.contains($0.lowercased()) && !$0.contains(",") && !$0.hasPrefix("(") }
+        .joined(separator: " ")
     }
     for word in rest.split(separator: " ").map({ $0.lowercased() }) {
       if let named = MouseButton(rawValue: word) {

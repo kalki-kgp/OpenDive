@@ -8,7 +8,7 @@ import SwiftUI
   }
   @Published var style = PointerStyle.black
   @Published var rings: [Ring] = []
-  @Published var pressed = false
+  @Published var angle = 0.0
 }
 
 /// Draws OpenDive's own pointer over the real one while it works, so it's clear who is moving it.
@@ -39,9 +39,12 @@ import SwiftUI
     link?.invalidate()
     link = nil
     flight = nil
+    model.angle = 0
     panel?.orderOut(nil)
     setSystemPointer(hidden: false)
   }
+  /// Turns the arrow around its tip.
+  func turn(_ degrees: Double) { withAnimation(.easeOut(duration: 0.15)) { model.angle = degrees } }
   func clicked() {
     guard link != nil else { return }
     let ring = PointerModel.Ring(id: nextRing, began: ProcessInfo.processInfo.systemUptime)
@@ -117,6 +120,6 @@ private struct PointerView: View {
           ArrowShape().fill(.black).stroke(.white, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round)).frame(width: 18, height: 19)
         }.offset(x: 20, y: 20)
       }
-    }.frame(width: 120, height: 120)
+    }.frame(width: 120, height: 120).rotationEffect(.degrees(model.angle))
   }
 }

@@ -226,6 +226,7 @@ final class StatusItems: @unchecked Sendable {
 
   /// Returns why to stop, when this step is one too many.
   mutating func take(_ action: Action) -> String? {
+    if case .moreText = action { return nil }
     total += 1
     let name = Session.describe(action)
     repeats = name == last ? repeats + 1 : 1
