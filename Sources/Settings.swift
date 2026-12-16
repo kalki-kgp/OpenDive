@@ -4,13 +4,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-  case general, models, voice, screen, control, safety, memory, recording, appearance, advanced
+  case general, models, voice, screen, control, safety, memory, recording, macs, appearance, advanced
   static let key = "settings page"
   var id: Self { self }
   var title: String {
     switch self {
     case .control: "Mouse & Keyboard"
     case .memory: "Tasks & Memory"
+    case .macs: "Other Macs"
     default: rawValue.capitalized
     }
   }
@@ -24,6 +25,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .safety: "checkmark.shield"
     case .memory: "tray.full"
     case .recording: "record.circle"
+    case .macs: "macbook.and.iphone"
     case .appearance: "paintbrush"
     case .advanced: "wrench.and.screwdriver"
     }
@@ -50,6 +52,7 @@ struct SettingsView: View {
         case .safety: safety
         case .memory: MemoryPage(app: app)
         case .recording: recording
+        case .macs: MacsPage(app: app, finder: app.finder)
         case .appearance: appearance
         case .advanced: AdvancedPage(app: app)
         }
@@ -524,6 +527,58 @@ private struct MemoryPage: View {
         } catch { result = error.localizedDescription }
       }
     } message: { Text("Tasks that aren’t finished stay. This can’t be undone.") }
+  }
+}
+
+private struct MacsPage: View {
+  @ObservedObject var app: AppModel
+  @ObservedObject var finder: RemoteFinder
+  @State private var name = ""
+  @State private var code = ""
+  @State private var problem = ""
+  var body: some View {
+    Section {
+      Toggle("Let a paired Mac use this one", isOn: Binding { app.preferences.allowsRemote } set: { app.allowRemote($0) })
+      if app.preferences.allowsRemote, let code = PairingCode.read(nil) {
+        LabeledContent("Pairing code") {
+          HStack {
+            Text(code).monospaced().textSelection(.enabled)
+            Button("New Code") { app.allowRemote(true, newCode: true) }
+          }
+        }
+      }
+      if !app.remoteProblem.isEmpty { Text(app.remoteProblem).foregroundStyle(.red) }
+    } header: { Text("This Mac") } footer: {
+      Text("Anyone with the code, on the same network, can see and use this Mac while this is on. Press Escape twice or Stop to end it. A new code ends earlier pairings.")
+    }
+    Section("Macs you can use from here") {
+      ForEach(app.preferences.remotes) { mac in
+        HStack {
+          Button { app.preferences.remote = app.preferences.remote == mac.id ? nil : mac.id } label: {
+            Image(systemName: app.preferences.remote == mac.id ? "largecircle.fill.circle" : "circle")
+          }.buttonStyle(.plain).accessibilityLabel("Work on \(mac.name)")
+          Text(mac.name)
+          Text(finder.names.contains(mac.name) ? "Available" : "Not found").foregroundStyle(.secondary)
+          Spacer()
+          Button("Remove") { app.unpair(mac) }
+        }
+      }
+      Picker("Add", selection: $name) {
+        Text(finder.names.isEmpty ? "No other Macs found" : "Choose a Mac").tag("")
+        ForEach(finder.names.filter { $0 != RemoteHost.name }, id: \.self) { Text($0).tag($0) }
+      }
+      if !name.isEmpty {
+        TextField("Pairing code shown on \(name)", text: $code).monospaced()
+        Button("Pair") {
+          do {
+            try app.pair(name, code: code)
+            (name, code, problem) = ("", "", "")
+          } catch { problem = error.localizedDescription }
+        }.disabled(code.isEmpty)
+      }
+      if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+    }
+    .onAppear { finder.start() }.onDisappear { finder.stop() }
   }
 }
 

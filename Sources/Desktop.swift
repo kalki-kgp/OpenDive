@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 /// Turns the model's positions into points on the display it was shown.
-struct PictureSpace: Equatable, Sendable {
+struct PictureSpace: Equatable, Codable, Sendable {
   /// The display in global points, origin at the top left of the main display.
   var display: CGRect
   /// The picture the model saw, in pixels.

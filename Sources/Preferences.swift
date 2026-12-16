@@ -111,6 +111,12 @@ struct Preferences: Codable, Equatable {
   var finishedSetup = false
 
   var connection: Connection? { connections.first { $0.id == selected } ?? connections.first }
+  /// Other Macs this one is paired with, and the one being worked on now.
+  var remotes: [RemoteMac] = []
+  var remote: UUID?
+  /// Let a paired Mac see and use this one.
+  var allowsRemote = false
+
   var limits: MemoryLimits { MemoryLimits(notesPerTask: notesPerTask, wordsPerNote: wordsPerNote, memoryWords: memoryWords) }
 
   /// Reads saved settings one by one over the standard ones. A setting added in an update takes its

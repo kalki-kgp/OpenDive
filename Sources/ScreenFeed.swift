@@ -23,7 +23,7 @@ struct VideoSettings: Codable, Equatable {
   var showsOtherDisplays = true
 }
 
-struct Frame: Equatable, Sendable {
+struct Frame: Equatable, Codable, Sendable {
   var id: Int
   /// Seconds since the Mac started, when the picture was taken.
   var time: Double

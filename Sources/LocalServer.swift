@@ -124,10 +124,8 @@ actor LocalServer {
     process.arguments = [
       "serve", "--host", "127.0.0.1", "--port", String(port), "--headless", "--base-path",
       home.path(percentEncoded: false), "--model-dir", model.deletingLastPathComponent().path(percentEncoded: false),
-      "--memory-guard", "aggressive", "--max-concurrent-requests", "1", "--log-level", "warning",
-      // Keeps what was read from the instructions and earlier steps. Deleted with the folder on quit.
-      "--paged-ssd-cache-dir", home.appending(path: "cache").path(percentEncoded: false), "--paged-ssd-cache-max-size", "6GB",
-      "--hot-cache-max-size", "2GB",
+      // The disk cache made replies no faster when measured, and would keep screen contents on disk.
+      "--memory-guard", "aggressive", "--no-cache", "--max-concurrent-requests", "1", "--log-level", "warning",
     ]
     process.environment = Shell.plainEnvironment
     process.standardOutput = FileHandle.nullDevice

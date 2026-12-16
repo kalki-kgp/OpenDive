@@ -13,6 +13,8 @@ import SwiftUI
   /// A step waiting for the user to allow it.
   @Published private(set) var stopped: SafetyStop?
   @Published private(set) var isChecking = false
+  /// How a visiting Mac's model wants its pictures, while one is connected.
+  var visitor: (coordinates: Connection.Coordinates, frames: Int)?
   /// Where the composer is, so steps can go through it.
   var ownWindows: () -> [NSWindow] = { [] }
   var request: () -> String = { "" }
@@ -106,7 +108,8 @@ import SwiftUI
 
   func look(after time: Double?) async throws -> Look {
     try await prepare()
-    guard let connection = preferences.connection, let display else { throw Problem("Add a model in Settings first.") }
+    let mine = preferences.connection.map { (coordinates: $0.coordinates, frames: $0.frames) }
+    guard let wanted = visitor ?? mine, let display else { throw Problem("Add a model in Settings first.") }
     var newest: Frame?
     if let time {
       newest = try await feed.settled(after: time)
@@ -118,12 +121,12 @@ import SwiftUI
       }
     }
     guard let newest else { throw Problem("No picture of the screen arrived. Try again.") }
-    let frames = feed.story(count: max(1, connection.frames), window: 4)
+    let frames = feed.story(count: max(1, wanted.frames), window: 4)
     var look = Look(
       frames: frames.isEmpty ? [newest] : frames,
-      space: PictureSpace(display: display.bounds, picture: newest.size, coordinates: connection.coordinates))
+      space: PictureSpace(display: display.bounds, picture: newest.size, coordinates: wanted.coordinates))
     let others = DisplayInfo.all().filter { $0.id != display.id }
-    if preferences.video.showsOtherDisplays, connection.kind != .local {
+    if preferences.video.showsOtherDisplays, visitor != nil || preferences.connection?.kind != .local {
       for other in others { if let picture = await ScreenFeed.thumbnail(of: other, hiding: preferences.hiddenApps) { look.thumbnails.append(picture) } }
     }
     look.facts = await facts(look.space, display, others)

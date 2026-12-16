@@ -11,7 +11,7 @@ struct Problem: LocalizedError, Equatable {
 }
 
 /// A position in the model's own units. `PictureSpace` turns it into display points.
-struct Spot: Equatable {
+struct Spot: Equatable, Codable {
   var x: Double
   var y: Double
   var relativeX = false
@@ -21,20 +21,20 @@ struct Spot: Equatable {
   var isRelative: Bool { relativeX || relativeY }
 }
 
-enum MouseButton: String, CaseIterable { case left, right, middle }
+enum MouseButton: String, CaseIterable, Codable { case left, right, middle }
 
 /// Keys pressed together, such as cmd+shift+s.
-struct Chord: Equatable {
-  enum Modifier: String, CaseIterable { case cmd, shift, option, control, fn }
+struct Chord: Equatable, Codable {
+  enum Modifier: String, CaseIterable, Codable { case cmd, shift, option, control, fn }
   var modifiers: Set<Modifier> = []
   /// Empty when only modifiers are named, as in `hold shift`.
   var key = ""
 }
 
-enum TaskState: String, CaseIterable { case active, queued, done }
-enum StopReason: String, CaseIterable { case success, paused, quit, crashed }
+enum TaskState: String, CaseIterable, Codable { case active, queued, done }
+enum StopReason: String, CaseIterable, Codable { case success, paused, quit, crashed }
 
-enum TaskAction: Equatable {
+enum TaskAction: Equatable, Codable {
   case new(String)
   case title(Int, String)
   case activate(Int)
@@ -44,7 +44,7 @@ enum TaskAction: Equatable {
   case show(Int)
 }
 
-enum FileAction: Equatable {
+enum FileAction: Equatable, Codable {
   case list(String)
   case write(String, String)
   case append(String, String)
@@ -53,7 +53,7 @@ enum FileAction: Equatable {
   case patch(String)
 }
 
-struct HistoryQuery: Equatable {
+struct HistoryQuery: Equatable, Codable {
   var window: Int?
   var task: Int?
   var role: String?
@@ -62,20 +62,20 @@ struct HistoryQuery: Equatable {
   var newestFirst = true
 }
 
-enum HistoryAction: Equatable {
+enum HistoryAction: Equatable, Codable {
   case windows(limit: Int)
   case items(HistoryQuery)
   case item(Int)
 }
 
-enum CanvasAction: Equatable {
+enum CanvasAction: Equatable, Codable {
   case open(String, title: String?)
   case close(String)
   case list
 }
 
 /// One thing the model can do. Each comes from one line of its reply (see `ActionParser`).
-enum Action: Equatable {
+enum Action: Equatable, Codable {
   // Pointer
   case move(Spot, speed: Double?)
   case angle(Double)
@@ -147,7 +147,7 @@ enum Action: Equatable {
 
 /// macOS's own shortcuts, by their number in the system's hot key table. Looking them up there
 /// respects whatever keys the user assigned.
-enum SystemHotkey: String, CaseIterable {
+enum SystemHotkey: String, CaseIterable, Codable {
   case focusMenuBar = "focus_menu_bar"
   case focusDock = "focus_dock"
   case focusNextWindow = "focus_next_window"

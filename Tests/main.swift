@@ -28,6 +28,7 @@ let suites: [(String, () async throws -> Void)] = [
   ("input", testInput),
   ("screen", testScreen),
   ("sessions", testSessions),
+  ("remote", testRemote),
 ]
 
 let wanted = Set(CommandLine.arguments.dropFirst())

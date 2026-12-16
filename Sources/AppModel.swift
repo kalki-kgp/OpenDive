@@ -40,6 +40,13 @@ import SwiftUI
   let voice = Voice()
   let hotKeys = HotKeys()
   let windows = Windows()
+  let finder = RemoteFinder()
+  private let hands: HandsSwitch
+  private(set) var host: RemoteHost!
+  private var away: RemoteHands?
+  /// The paired Mac that is using this one.
+  @Published private(set) var visitor: String?
+  @Published private(set) var remoteProblem = ""
   private(set) lazy var panel = ComposerPanel(self)
   private var editedAt = 0.0
   private var resting: Task<Void, Never>?
@@ -59,7 +66,8 @@ import SwiftUI
     }
     self.preferences = preferences
     runner = Runner(preferences)
-    session = Session(preferences, store: store, hands: runner)
+    hands = HandsSwitch(runner)
+    session = Session(preferences, store: store, hands: hands)
     connect()
   }
 
@@ -81,6 +89,18 @@ import SwiftUI
     for source in [session.objectWillChange, runner.objectWillChange] {
       source.receive(on: RunLoop.main).sink { [weak self] _ in self?.refresh() }.store(in: &watching)
     }
+    host = RemoteHost(hands: runner, isFree: { [weak self] in self?.session.state == .idle }) { [weak self] coordinates, frames in
+      self?.runner.visitor = (coordinates, frames)
+    }
+    host.onVisitor = { [weak self] name in
+      guard let self else { return }
+      visitor = name
+      if name == nil {
+        runner.visitor = nil
+        Task { await self.runner.rest() }
+      }
+      refresh()
+    }
     Task { for await state in await LocalServer.shared.states() { serverState = state } }
     apply()
   }
@@ -89,6 +109,8 @@ import SwiftUI
 
   func launch() {
     preferences.save()
+    workOnChosenMac()
+    if preferences.allowsRemote { allowRemote(true) }
     _ = try? store.prune(days: preferences.keepDays)
     if preferences.finishedSetup {
       if preferences.loadsModelAtLaunch { loadModel() }
@@ -101,6 +123,8 @@ import SwiftUI
     Log.shared.add(.info, "OpenDive \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") started")
   }
   func quit() async {
+    host.stop()
+    away?.disconnect()
     session.stop()
     voice.stop()
     await runner.letGo()
@@ -114,6 +138,7 @@ import SwiftUI
     if old.showShortcut != preferences.showShortcut || old.stopShortcut != preferences.stopShortcut { registerShortcuts() }
     // Swapping the local model out frees its memory straight away.
     if old.connection?.kind == .local, preferences.connection?.kind != .local { Task { await LocalServer.shared.stop() } }
+    if old.remote != preferences.remote || old.remotes != preferences.remotes { workOnChosenMac() }
     if old.dock != preferences.dock || old.topOffset != preferences.topOffset { panel.place(animated: true) }
   }
   private func apply() {
@@ -134,7 +159,7 @@ import SwiftUI
   // MARK: The composer
 
   var form: Form {
-    if !isShown { return session.state == .working || session.state == .paused ? .pill : .hidden }
+    if !isShown { return session.state != .idle || visitor != nil ? .pill : .hidden }
     return voice.isOn && !typesInVoice ? .voice : .open
   }
   func toggle() {
@@ -166,7 +191,8 @@ import SwiftUI
       notice = Notice(text: "Choose a model to continue.", fix: .openModels)
       return
     }
-    if missing.any {
+    // The other Mac has its own permissions.
+    if missing.any, away == nil {
       notice = Notice(text: missing.screen ? "Allow OpenDive to see your screen." : "Allow OpenDive to control your Mac.", fix: .openWelcome)
       return
     }
@@ -204,6 +230,7 @@ import SwiftUI
   /// Stops the work first. With nothing to stop, it stops listening.
   func stop() {
     voice.hush()
+    if visitor != nil { return host.dismiss() }
     if session.state != .idle {
       session.stop()
       cue(false)
@@ -257,6 +284,51 @@ import SwiftUI
   private func cue(_ on: Bool) {
     guard preferences.voice.sounds else { return }
     NSSound(named: on ? "Pop" : "Bottle")?.play()
+  }
+
+  // MARK: Other Macs
+
+  var workingOn: RemoteMac? { preferences.remotes.first { $0.id == preferences.remote } }
+  private func workOnChosenMac() {
+    session.stop()
+    away?.disconnect()
+    away = nil
+    hands.current = runner
+    guard let mac = workingOn else { return }
+    do {
+      let remote = try RemoteHands(mac) { [weak self] in self?.preferences.connection }
+      away = remote
+      hands.current = remote
+    } catch { notice = Notice(text: error.localizedDescription) }
+  }
+  func pair(_ name: String, code: String) throws {
+    let mac = preferences.remotes.first { $0.name == name } ?? RemoteMac(name: name)
+    try PairingCode.write(try PairingCode.clean(code), for: mac.id)
+    preferences.remotes.removeAll { $0.id == mac.id }
+    preferences.remotes.append(mac)
+  }
+  func unpair(_ mac: RemoteMac) {
+    if preferences.remote == mac.id { preferences.remote = nil }
+    preferences.remotes.removeAll { $0.id == mac.id }
+    try? PairingCode.write(nil, for: mac.id)
+  }
+  /// A new code ends every earlier pairing.
+  func allowRemote(_ on: Bool, newCode: Bool = false) {
+    remoteProblem = ""
+    preferences.allowsRemote = on
+    host.stop()
+    guard on else { return }
+    Task {
+      do {
+        if newCode || PairingCode.read(nil) == nil { try PairingCode.write(PairingCode.new(), for: nil) }
+        objectWillChange.send()
+        guard let code = PairingCode.read(nil) else { throw Problem("The pairing code could not be read.") }
+        try await host.start(code: code)
+      } catch {
+        remoteProblem = error.localizedDescription
+        preferences.allowsRemote = false
+      }
+    }
   }
 
   // MARK: Models

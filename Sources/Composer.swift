@@ -195,7 +195,7 @@ struct ComposerView: View {
   }
   private var prompt: String {
     switch session.state {
-    case .idle: "Ask OpenDive"
+    case .idle: app.workingOn.map { "Ask OpenDive to use \($0.name)" } ?? "Ask OpenDive"
     case .working: "Change or add something"
     case .paused: "Say what to do next"
     }
@@ -236,10 +236,11 @@ struct ComposerView: View {
 
   // MARK: What's going on
 
-  @ViewBuilder private var activity: some View { if session.state != .idle { pill(compact: false) } }
+  @ViewBuilder private var activity: some View { if session.state != .idle || app.visitor != nil { pill(compact: false) } }
 
   private var title: String {
     if runner.isChecking { return "Checking this step for safety" }
+    if let visitor = app.visitor, session.state == .idle { return "\(visitor) is using this Mac" }
     if app.serverState == .starting { return "Loading the model" }
     if app.form == .voice, !app.heard.isEmpty { return app.heard }
     if session.isSlow { return "Waiting for \(app.preferences.connection?.name ?? "the model")" }
@@ -264,7 +265,7 @@ struct ComposerView: View {
           app.panel.takeFocus()
         }
       }
-      if app.form != .open { StopButton(size: 28) { app.stop() } }
+      if app.form != .open || app.visitor != nil { StopButton(size: 28) { app.stop() } }
     }
     .padding(.leading, 18).padding(.trailing, app.form == .open ? 12 : 8).padding(.vertical, 8)
     .frame(minHeight: 42)
@@ -456,6 +457,12 @@ struct AppMenu: View {
         case .starting: Text("Loading the model")
         case .off, .failed: Button("Load Model") { app.loadModel() }
         }
+      }
+    }
+    if !app.preferences.remotes.isEmpty {
+      Picker("Work On", selection: $app.preferences.remote) {
+        Text("This Mac").tag(UUID?.none)
+        ForEach(app.preferences.remotes) { Text($0.name).tag(UUID?.some($0.id)) }
       }
     }
     Divider()

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A colour by name, #RRGGBB or #RRGGBBAA.
-struct Tint: Equatable {
+struct Tint: Equatable, Codable {
   var red: Double
   var green: Double
   var blue: Double
@@ -36,7 +36,7 @@ struct Tint: Equatable {
   }
 }
 
-enum TextStyle: String, CaseIterable {
+enum TextStyle: String, CaseIterable, Codable {
   case largetitle, title1, title2, title3, headline, body, callout, subheadline, footnote, caption1,
     caption2
   var points: Double {
@@ -57,8 +57,8 @@ enum TextStyle: String, CaseIterable {
 }
 
 /// A shape or label drawn over the screen or in a canvas window. Positions are in model units.
-struct Mark: Equatable {
-  enum Kind: String, CaseIterable {
+struct Mark: Equatable, Codable {
+  enum Kind: String, CaseIterable, Codable {
     case box, fill, rect, line, circle, arc, polyline, label, platter
   }
   var kind: Kind
@@ -80,11 +80,11 @@ struct Mark: Equatable {
 }
 
 /// Freehand tools. Each keeps its own colour, size and position between commands.
-enum InkTool: String, CaseIterable {
+enum InkTool: String, CaseIterable, Codable {
   case pen, pen2, pen3, pen4, pen5, pen6, pen7, eraser
 }
 
-enum InkAction: Equatable {
+enum InkAction: Equatable, Codable {
   /// Lower the tool if needed and draw through the points. `lift` ends the stroke afterwards.
   case stroke(InkTool, [Spot], color: Tint?, size: Double?, speed: Double?, lift: Bool)
   case move(InkTool, Spot)
