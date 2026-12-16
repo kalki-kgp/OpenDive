@@ -480,6 +480,7 @@ private struct VoicePage: View {
       }
       Slider(value: $app.preferences.voice.pause, in: 0.3...2.5) { Text("Pause that ends a request: \(app.preferences.voice.pause, specifier: "%.1f") s") }
       Toggle("Filter out OpenDive’s own voice", isOn: $app.preferences.voice.cancelsEcho)
+      Toggle("Light the Caps Lock key while listening", isOn: $app.preferences.voice.usesCapsLockLight)
       Toggle("Play a sound when listening starts and stops", isOn: $app.preferences.voice.sounds)
     } footer: { Text("Speech becomes text on this Mac. Sound is never sent anywhere. Dictation apps such as Wispr Flow also work in the text field.") }
     Section {

@@ -49,6 +49,9 @@ import SwiftUI
   @Published private(set) var remoteProblem = ""
   private(set) lazy var panel = ComposerPanel(self)
   private var editedAt = 0.0
+  private let capsLock = CapsLockLight()
+  private var capsLockIsLit = false
+  private let dock = DockIcon()
   private var resting: Task<Void, Never>?
   private var watching: Set<AnyCancellable> = []
   private var lastRequest = ""
@@ -179,7 +182,10 @@ import SwiftUI
     panel.giveUpFocus()
     refresh()
   }
-  func refresh() { panel.showOrHide() }
+  func refresh() {
+    panel.showOrHide()
+    dock.show(preferences.showsInDock && preferences.motion ? session.state : .idle)
+  }
 
   // MARK: Requests
 
@@ -261,6 +267,10 @@ import SwiftUI
   private func voiceChanged(_ state: Voice.State) {
     let was = voiceState
     voiceState = state
+    if preferences.voice.usesCapsLockLight || capsLockIsLit {
+      capsLockIsLit = state == .listening && preferences.voice.usesCapsLockLight
+      capsLock.set(capsLockIsLit)
+    }
     heard = ""
     if case .failed(let why) = state {
       notice = Notice(text: why)

@@ -4,6 +4,7 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleExecutable</key><string>OpenDive</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundleIdentifier</key><string>dev.kalki.opendive</string>
 	<key>CFBundleName</key><string>OpenDive</string>
 	<key>CFBundleDisplayName</key><string>OpenDive</string>

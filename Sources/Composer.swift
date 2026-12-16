@@ -10,6 +10,7 @@ import SwiftUI
   private var takesKeys = true
   private var dragStart: CGPoint?
   private var swipe = 0.0
+  private var isLeaving = false
   static let margin = 30.0
 
   init(_ app: AppModel) {
@@ -35,10 +36,39 @@ import SwiftUI
 
   func showOrHide() {
     if app.form == .hidden {
-      if isVisible { orderOut(nil) }
-    } else if !isVisible {
+      guard isVisible, !isLeaving else { return }
+      isLeaving = true
+      slide(appears: false) { [weak self] in
+        guard let self, self.isLeaving else { return }
+        self.isLeaving = false
+        self.orderOut(nil)
+      }
+    } else if !isVisible || isLeaving {
+      isLeaving = false
       place(animated: false)
       orderFrontRegardless()
+      slide(appears: true) {}
+    }
+  }
+  /// Drops in from the top of the screen and leaves the same way.
+  private func slide(appears: Bool, _ done: @escaping () -> Void) {
+    guard app.preferences.motion, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+      alphaValue = 1
+      return done()
+    }
+    let rest = frame
+    let away = rest.offsetBy(dx: 0, dy: 34)
+    if appears {
+      alphaValue = 0
+      setFrame(away, display: false)
+    }
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = appears ? 0.26 : 0.16
+      context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+      animator().alphaValue = appears ? 1 : 0
+      animator().setFrame(appears ? rest : away, display: true)
+    } completionHandler: {
+      MainActor.assumeIsolated(done)
     }
   }
   func takeFocus() {

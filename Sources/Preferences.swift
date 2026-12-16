@@ -21,6 +21,8 @@ struct VoiceSettings: Codable, Equatable {
   var voice = ""
   var rate = 0.52
   var startsWithVoice = false
+  /// Light the Caps Lock key while the microphone is on.
+  var usesCapsLockLight = false
 }
 
 struct RecordingSettings: Codable, Equatable {
@@ -37,13 +39,6 @@ struct RecordingSettings: Codable, Equatable {
 /// How the pointer looks while OpenDive is using it.
 enum PointerStyle: String, Codable, CaseIterable {
   case system, rings, black, bloom
-}
-
-/// How quickly the voice flower follows the sound.
-enum BloomResponse: String, Codable, CaseIterable {
-  case calm, natural, quick
-  var rise: Float { self == .calm ? 0.35 : self == .natural ? 0.6 : 0.85 }
-  var fall: Float { self == .calm ? 0.09 : self == .natural ? 0.18 : 0.38 }
 }
 
 struct DrawingSettings: Codable, Equatable {
