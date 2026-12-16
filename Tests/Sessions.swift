@@ -186,6 +186,16 @@ extension Array where Element == Substring {
   await session.finish()
   expectEqual(hands.done.count, 2, "after opening an app, names work but old positions don't")
 
+  (session, engine, hands) = try make(["status Moving the slider\nsay Let me check it first.", "click 1,1\ndone Moved.", "done Moved."])
+  session.submit("move the slider")
+  await session.finish()
+  expectEqual(hands.done.count, 1, "announcing a step isn't doing it")
+  expectEqual(session.answer, "Moved.", "so it's reminded once")
+  (session, engine, hands) = try make(["status Looking\nsay Which one do you mean?", "done Wrong."])
+  session.submit("open the file")
+  await session.finish()
+  expectEqual(engine.requests.count, 1, "a question waits for the person")
+
   // Drawing is checked like any other change
   (session, engine, hands) = try make(["circle 1,1,5 red\ndone Circled.", "done Circled it."])
   session.submit("circle the clock")

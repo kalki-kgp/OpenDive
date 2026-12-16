@@ -18,6 +18,8 @@ enum ControlReader {
     "AXLink": "link", kAXSliderRole: "slider", kAXIncrementorRole: "stepper", kAXDisclosureTriangleRole: "disclosure",
     kAXMenuItemRole: "menu item", kAXMenuBarItemRole: "menu", kAXRowRole: "row", kAXTabGroupRole: "",
   ]
+  /// Kinds worth listing without a name. Their label usually stands beside them.
+  private static let labelled: Set<String> = ["field", "text area", "pop-up", "slider", "stepper", "checkbox", "password field"]
   private static let attributes =
     [
       kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute,
@@ -26,7 +28,7 @@ enum ControlReader {
     ] as [String]
 
   /// What's in front on one display. Gives up after the time given, with what it has so far.
-  static func visible(process: pid_t, in display: CGRect, limit: Int = 110, seconds: Double = 0.35) -> [Control] {
+  static func visible(process: pid_t, in display: CGRect, window title: String? = nil, limit: Int = 110, seconds: Double = 0.35) -> [Control] {
     let end = ProcessInfo.processInfo.systemUptime + seconds
     let app = AXUIElementCreateApplication(process)
     AXUIElementSetMessagingTimeout(app, 0.15)
@@ -40,7 +42,7 @@ enum ControlReader {
       }
       found += items.compactMap { $0.control(clip: display) }
     }
-    let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
+    let window = title.map { title in children(app).first { read($0)?.title == title } } ?? element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
     if let window, let item = read(window) {
       collect(window, clip: item.frame.intersection(display), into: &found, limit: limit, end: end)
     }
@@ -90,10 +92,31 @@ enum ControlReader {
     return unnamed.count == 1 ? unnamed[0] : nil
   }
 
+  /// Names each unnamed control after the words to its left, or just above it.
+  static func label(_ controls: [Control], with words: [(text: String, frame: CGRect)]) -> [Control] {
+    controls.map { control in
+      guard control.name.isEmpty, labelled.contains(control.kind) else { return control }
+      let frame = control.frame
+      let beside = words.filter { abs($0.frame.midY - frame.midY) < max(12, frame.height / 2) && $0.frame.midX < frame.minX + 8 && frame.minX - $0.frame.maxX < 600 }
+        .max { $0.frame.maxX < $1.frame.maxX }
+      let above = words.filter { (-2..<24).contains(frame.minY - $0.frame.maxY) && abs($0.frame.minX - frame.minX) < 16 }
+        .max { $0.frame.maxY < $1.frame.maxY }
+      var named = control
+      named.name = String((beside ?? above)?.text.prefix(60) ?? "")
+      return named
+    }
+  }
+
   static func text(_ controls: [Control], _ space: PictureSpace) -> String {
     controls.map { control in
       let spot = space.spot(CGPoint(x: control.frame.midX, y: control.frame.midY))
-      let note = control.note.isEmpty ? "" : " (\(control.note))"
+      var notes = control.note.isEmpty ? [] : [control.note]
+      if control.kind == "slider" {
+        let wide = control.frame.width >= control.frame.height
+        let (low, high) = (space.spot(CGPoint(x: control.frame.minX, y: control.frame.maxY)), space.spot(CGPoint(x: control.frame.maxX, y: control.frame.minY)))
+        notes.append(wide ? "runs from x \(Int(low.x.rounded())) to \(Int(high.x.rounded()))" : "runs from y \(Int(low.y.rounded())) to \(Int(high.y.rounded()))")
+      }
+      let note = notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))"
       return "\(control.name.isEmpty ? "" : "\"\(control.name)\" ")\(control.kind) \(Int(spot.x.rounded())),\(Int(spot.y.rounded()))\(note)"
     }.joined(separator: "\n")
   }
@@ -111,8 +134,10 @@ enum ControlReader {
     var children: [AXUIElement] = []
     var enabled = true
     var focused = false
-    var number: Int?
+    var number: Double?
     var words = ""
+    /// What a pop-up, slider or stepper is set to.
+    var setting = ""
     var selected: Bool { role == kAXMenuBarItemRole && ControlReader.flag(element, kAXSelectedAttribute) }
 
     func control(clip: CGRect, kind: String? = nil) -> Control? {
@@ -120,11 +145,16 @@ enum ControlReader {
         clip.contains(CGPoint(x: frame.midX, y: frame.midY))
       else { return nil }
       var name = [title, about, hint].first { !$0.isEmpty } ?? ""
+      let windowButtons = [
+        kAXCloseButtonSubrole: "Close window", kAXMinimizeButtonSubrole: "Minimise window", kAXFullScreenButtonSubrole: "Full screen", kAXZoomButtonSubrole: "Full screen",
+      ]
+      if let known = windowButtons[subrole] { name = known }
       if role == kAXRowRole { name = ControlReader.label(inside: self) }
       let isField = role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole
       // Nothing to say about an unnamed button. The picture has to do.
-      guard !name.isEmpty || isField else { return nil }
+      guard !name.isEmpty || ControlReader.labelled.contains(kind) else { return nil }
       var notes: [String] = []
+      if !setting.isEmpty, setting != name { notes.append("now \(setting.prefix(40))") }
       if role == kAXCheckBoxRole || role == kAXRadioButtonRole, let number { notes.append(number == 0 ? "off" : "on") }
       if focused, isField { notes.append("typing goes here") }
       if !enabled { notes.append("disabled") }
@@ -136,12 +166,21 @@ enum ControlReader {
   private static func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Control], limit: Int, end: Double) {
     var waiting = [root]
     var next = 0
+    var words: [(text: String, frame: CGRect)] = []
+    let first = found.count
+    defer { found = Array(found[..<first]) + label(Array(found[first...]), with: words) }
     while next < waiting.count, next < 2_500, found.count < limit, ProcessInfo.processInfo.systemUptime < end {
       defer { next += 1 }
       guard let item = read(waiting[next]) else { continue }
       // A part that's scrolled out of view has nothing to click inside it either.
       if next > 0, item.frame.width > 0, item.frame.height > 0, !item.frame.intersects(clip) { continue }
+      if !item.words.isEmpty { words.append((item.words, item.frame)) }
       if next > 0, let control = item.control(clip: clip) { found.append(control) }
+      if item.role == kAXScrollAreaRole, item.frame.height > 60, let bar = element(item.element, kAXVerticalScrollBarAttribute),
+        let place = read(bar)?.number, let more = [place < 0.99 ? "more below" : nil, place > 0.01 ? "more above" : nil].compactMap({ $0 }).joinedOrNil
+      {
+        found.append(Control(kind: "scroll area", name: "", frame: item.frame.intersection(clip), note: more))
+      }
       waiting += item.children.prefix(300)
     }
   }
@@ -160,7 +199,12 @@ enum ControlReader {
     item.children = values[6] as? [AXUIElement] ?? []
     item.enabled = (values[7] as? Bool) ?? true
     item.focused = (values[8] as? Bool) ?? false
-    item.number = (values[9] as? NSNumber)?.intValue
+    item.number = (values[9] as? NSNumber)?.doubleValue
+    switch item.role {
+    case kAXPopUpButtonRole: item.setting = words(9)
+    case kAXSliderRole, kAXIncrementorRole: item.setting = item.number.map { $0.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) } ?? words(9)
+    default: break
+    }
     if item.role == kAXStaticTextRole { item.words = words(9) }
     item.hint = words(10).isEmpty ? words(11) : words(10)
     return item
@@ -194,6 +238,10 @@ enum ControlReader {
     AXUIElementCopyAttributeValue(owner, name as CFString, &value)
     return value as? Bool ?? false
   }
+}
+
+extension [String] {
+  fileprivate var joinedOrNil: String? { isEmpty ? nil : joined(separator: ", ") }
 }
 
 /// The menu bar icons, asked for again in the background every so often. They rarely move.

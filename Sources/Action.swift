@@ -82,6 +82,8 @@ enum Action: Equatable, Codable {
   case scroll(dy: Double, dx: Double)
   case click(MouseButton, at: Spot?, count: Int)
   case holdButton(MouseButton)
+  /// Press, move and let go, all in one.
+  case drag(Spot, to: Spot)
   /// Show the click target for a moment before clicking it, so the user can stop it.
   case confirm(milliseconds: Double, at: Spot)
   case cancelConfirm
@@ -121,7 +123,7 @@ enum Action: Equatable, Codable {
   var scope: Scope {
     switch self {
     case .move, .angle, .scroll: .pointer
-    case .click, .holdButton, .confirm: .button
+    case .click, .holdButton, .drag, .confirm: .button
     case .press, .hold, .hotkey, .text, .moreText, .open: .keyboard
     case .draw, .erase, .clear, .canvas, .ink: .drawing
     default: .passive
@@ -138,6 +140,7 @@ enum Action: Equatable, Codable {
   var usesPicture: Bool {
     switch self {
     case .move(let spot, _), .click(_, let spot?, _), .confirm(_, let spot): spot.name == nil && !spot.isRelative
+    case .drag(let start, let end): start.name == nil || end.name == nil
     default: false
     }
   }

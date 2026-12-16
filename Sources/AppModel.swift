@@ -75,6 +75,7 @@ import SwiftUI
   }
 
   private func connect() {
+    runner.practice = { [weak self] in self?.windows.practice }
     runner.ownWindows = { [weak self] in [self?.panel].compactMap { $0 } }
     runner.request = { [weak self] in self?.session.request ?? "" }
     runner.isComposing = { [weak self] in
@@ -385,6 +386,11 @@ import SwiftUI
   func showNotes(_ model: AppModel) {
     show("notes", "Tasks and Memory", CGSize(width: 820, height: 580), model) { NotesView(app: model) }
   }
+  func showPractice(_ model: AppModel) {
+    show("practice", "Practice", CGSize(width: 520, height: 760), model) { PracticeView(app: model) }
+  }
+  /// The practice window, while it's the one in use.
+  var practice: NSWindow? { open["practice"].flatMap { $0.isVisible ? $0 : nil } }
   func showWelcome(_ model: AppModel) {
     show("welcome", "Welcome to OpenDive", CGSize(width: 640, height: 560), model, resizes: false) { WelcomeView(app: model) }
   }

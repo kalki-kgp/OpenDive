@@ -51,6 +51,10 @@ struct WelcomeView: View {
               } label: { Label(text, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
               .buttonStyle(.plain).padding(.vertical, 3)
             }
+            Button("Open a window to practise on") {
+              finish()
+              app.windows.showPractice(app)
+            }
           }
         }
       }.formStyle(.grouped).scrollDisabled(step == 2)

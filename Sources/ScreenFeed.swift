@@ -198,8 +198,11 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
   /// Shows the model a window that opened after the feed started.
   func include(_ drawings: Set<CGWindowID>) async {
-    lock.withLock { self.drawings = drawings }
-    if !settings.showsOpenDive { await refilter(dropping: false) }
+    let changed = lock.withLock {
+      defer { self.drawings = drawings }
+      return stream != nil && self.drawings != drawings
+    }
+    if changed, !settings.showsOpenDive { await refilter(dropping: false) }
   }
 
   private func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {

@@ -82,6 +82,23 @@ func testScreen() async throws {
   expectEqual(WindowInfo.switches(at: CGPoint(x: 320, y: 420), front: 1, windows: order), nil, "its own menu, over the other app")
   expectEqual(WindowInfo.switches(at: CGPoint(x: 900, y: 700), front: 1, windows: order), nil, "no window at all")
 
+  // The practice window knows when each job is done
+  var practice = Practice()
+  expectEqual(Practice.jobs.map { practice.isDone($0.id) }, [false, false, false, false], "nothing is done at first")
+  (practice.place, practice.amount, practice.category) = ("Blue Bottle", "$24.50", "Food")
+  expect(!practice.isDone(0), "an expense has to be saved")
+  practice.isSaved = true
+  practice.volume = 68.4
+  practice.dentist = "Friday"
+  practice.add("Milk")
+  practice.add(" milk ")
+  practice.add("eggs")
+  practice.list[0].isTicked = true
+  expectEqual(Practice.jobs.map { practice.isDone($0.id) }, [true, true, true, true], "all done")
+  expectEqual(practice.list.count, 4, "nothing is listed twice")
+  let links = "See https://example.com/a and file:///etc/hosts".withLinks.runs.compactMap(\.link?.absoluteString)
+  expectEqual(links, ["https://example.com/a"], "only web addresses become links")
+
   // Private browser windows
   for title in ["News - Google Chrome (Incognito)", "Start — Private Browsing", "Bing - Microsoft Edge [InPrivate]", "Private Browsing"] {
     expect(WindowInfo.isPrivate(title), "\(title) is private")
@@ -94,6 +111,15 @@ func testScreen() async throws {
   expectEqual(
     WindowInfo.privacy([browser(1, 5, "News"), browser(2, 6, "Notes"), browser(3, 5, "Bank (Incognito)")]), [1: false, 3: true],
     "only the private window is hidden, and the same app's other windows are kept")
+  // Labels beside and above controls
+  func box(_ kind: String, _ x: Double, _ y: Double, _ w: Double = 200, name: String = "") -> Control {
+    Control(kind: kind, name: name, frame: CGRect(x: x, y: y, width: w, height: 20))
+  }
+  let words = [("Place", CGRect(x: 10, y: 100, width: 40, height: 16)), ("Amount", CGRect(x: 10, y: 140, width: 50, height: 16)), ("Notes", CGRect(x: 300, y: 178, width: 50, height: 16))]
+  let filled = ControlReader.label([box("field", 120, 98), box("pop-up", 120, 138), box("text area", 300, 200), box("button", 120, 98), box("field", 120, 98, name: "Own name")], with: words)
+  expectEqual(filled.map(\.name), ["Place", "Amount", "Notes", "", "Own name"], "names from the words beside or above")
+  let slider = ControlReader.text([box("slider", 200, 100, 400, name: "Volume")], PictureSpace(display: CGRect(x: 0, y: 0, width: 1000, height: 1000), picture: CGSize(width: 1000, height: 1000), coordinates: .thousand))
+  expectEqual(slider, "\"Volume\" slider 400,110 (runs from x 200 to 600)", "a slider says where its ends are")
   // A field without a name
   let area = Control(kind: "text area", name: "", frame: CGRect(x: 0, y: 0, width: 50, height: 50))
   expectEqual(try ControlReader.find("text area", in: [area]), area, "the only text area")

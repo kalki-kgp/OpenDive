@@ -40,8 +40,9 @@ enum Instructions {
       click "NAME"         also: click right "NAME"   click "NAME" double
       click X,Y            the same at a position: click right X,Y   click X,Y double   click X,Y triple
       move "NAME"          or move X,Y. Point at something, or open a hover menu
-      scroll DY            pixels. Negative goes down the page. Move over the area first
-      drag                 hold the button. Then move X,Y to drag, then release
+      scroll DY            pixels. Negative goes down the page. Move over the area first. CONTROLS says where there is more to see
+      drag X,Y X,Y         from one place to another. Names work too: drag "NAME" X,Y
+      drag                 only holds the button. Then move as often as you like, then release
       release              let go of every button and key
       confirm MS X,Y       show a countdown, then click. Use it when the person asked to check clicks first
 

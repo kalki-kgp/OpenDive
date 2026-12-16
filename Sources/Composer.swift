@@ -342,7 +342,7 @@ struct ComposerView: View {
         }
       }
     } else if !session.answer.isEmpty {
-      Card(close: { session.dismissAnswer() }) { Text(session.answer).textSelection(.enabled) }
+      Card(close: { session.dismissAnswer() }) { Text(session.answer.withLinks).textSelection(.enabled) }
     }
   }
 }
@@ -501,6 +501,7 @@ struct AppMenu: View {
     Divider()
     Button("Tasks and Memory") { app.windows.showNotes(app) }
     Button("Session Log") { app.windows.showLog(app) }
+    Button("Practice") { app.windows.showPractice(app) }
     Button("Settings…") { app.windows.showSettings(app) }.keyboardShortcut(",")
     Divider()
     Button("Quit OpenDive") { NSApp.terminate(nil) }.keyboardShortcut("q")

@@ -17,6 +17,11 @@ import SwiftUI
   var visitor: (coordinates: Connection.Coordinates, frames: Int)?
   /// Where the composer is, so steps can go through it.
   var ownWindows: () -> [NSWindow] = { [] }
+  /// OpenDive's practice window, the only one of its own windows that a model may use.
+  var practice: () -> NSWindow? = { nil }
+  private var shownToModel: Set<CGWindowID> {
+    surfaces.drawingWindows.union(practice().map { [CGWindowID($0.windowNumber)] } ?? [])
+  }
   var request: () -> String = { "" }
 
   /// True while the user is writing in the composer. Steps wait, since they may change the plan.
@@ -83,7 +88,7 @@ import SwiftUI
     recordingNow = preferences.recording.saves ? preferences.recording : nil
     // Ready before the feed starts, so drawings show up in its pictures.
     _ = surfaces.overlay(target)
-    try await feed.start(target, preferences.video, drawings: surfaces.drawingWindows, hiding: preferences.hiddenApps, recording: recordingNow)
+    try await feed.start(target, preferences.video, drawings: shownToModel, hiding: preferences.hiddenApps, recording: recordingNow)
     if preferences.video.hearsMac {
       do { try await feed.sound.start(language: preferences.voice.language) } catch { Log.shared.add(.problem, "Hearing the Mac: \(error.localizedDescription)") }
     }
@@ -113,6 +118,7 @@ import SwiftUI
     let mine = preferences.connection.map { (coordinates: $0.coordinates, frames: $0.frames) }
     guard let wanted = visitor ?? mine, let display else { throw Problem("Add a model in Settings first.") }
     var newest: Frame?
+    await feed.include(shownToModel)
     let time = await feed.hidePrivateWindows() ? ProcessInfo.processInfo.systemUptime : time
     if let time {
       newest = try await feed.settled(after: time)
@@ -212,6 +218,19 @@ import SwiftUI
         try await self.desktop.click(button, at: target, count: count)
       }
     case .holdButton(let button): try await desktop.hold(button)
+    case .drag(let from, let to):
+      let start = try space.point(from, from: await desktop.pointer)
+      let end = try space.point(to, from: start)
+      noteSwitch(at: start)
+      try await through(start) {
+        try await self.desktop.move(to: start)
+        try await self.desktop.hold(.left)
+        // Apps need a moment to notice that this is a drag and not a click, and again before the drop.
+        try await Task.sleep(for: .milliseconds(120))
+        try await self.desktop.move(to: end, speed: 900)
+        try await Task.sleep(for: .milliseconds(160))
+        try await self.desktop.letGo(.left)
+      }
     case .confirm(let milliseconds, let spot):
       let target = try space.point(spot, from: .zero)
       try await countdown(target, milliseconds)
@@ -239,7 +258,7 @@ import SwiftUI
       let (model, place, length) = try surface(canvas, space)
       let id = try model.board.draw(mark, { try place($0, nil) }, length)
       surfaces.refresh()
-      if mark.kind == .platter { await feed.include(surfaces.drawingWindows) }
+      if mark.kind == .platter { await feed.include(shownToModel) }
       return "Drawn as \(id)."
     case .erase(let id, let canvas):
       try surface(canvas, space).0.board.erase(id)
@@ -248,7 +267,7 @@ import SwiftUI
       if canvas == nil { surfaces.clearAll() } else { try surface(canvas, space).0.board.clear() }
     case .canvas(let canvas):
       let result = try surfaces.perform(canvas)
-      if case .open = canvas { await feed.include(surfaces.drawingWindows) }
+      if case .open = canvas { await feed.include(shownToModel) }
       return result
     case .ink(let ink):
       let (model, place, length) = try surface(nil, space)
@@ -263,7 +282,7 @@ import SwiftUI
   private func noteSwitch(at point: CGPoint) {
     // The menu bar belongs to whichever app is in front.
     guard let display, point.y > display.bounds.minY + 40, let front = NSWorkspace.shared.frontmostApplication else { return }
-    switchedTo = WindowInfo.switches(at: point, front: front.processIdentifier, windows: WindowInfo.visible())
+    switchedTo = WindowInfo.switches(at: point, front: front.processIdentifier, windows: WindowInfo.visible(own: true))
   }
 
   // MARK: Finding controls by name
@@ -273,12 +292,13 @@ import SwiftUI
     return WindowInfo.visible().first { $0.process == front && $0.layer == 0 }.map { WindowInfo.isPrivate($0.title) } ?? false
   }
   private func controls() async -> [Control] {
-    guard !frontIsPrivate, let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-      !preferences.hiddenApps.contains(app.bundleIdentifier ?? "")
+    guard !frontIsPrivate, let display, let app = NSWorkspace.shared.frontmostApplication else { return [] }
+    let isOwn = app.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    guard !isOwn || practice() != nil, !preferences.hiddenApps.contains(app.bundleIdentifier ?? "")
     else { return [] }
     let (process, area) = (app.processIdentifier, display.bounds)
     let icons = statusItems.current(in: area)
-    return await Task.detached(priority: .userInitiated) { ControlReader.visible(process: process, in: area) }.value + icons
+    return await Task.detached(priority: .userInitiated) { ControlReader.visible(process: process, in: area, window: isOwn ? "Practice" : nil) }.value + icons
   }
   /// Waits a moment for the control, since the step before may have just opened its window or menu.
   private func find(_ name: String) async throws -> Control {
@@ -301,6 +321,10 @@ import SwiftUI
     case .click(let button, let spot?, let count):
       guard let name = spot.name else { return action }
       return .click(button, at: middle(try await find(name)), count: count)
+    case .drag(var start, var end):
+      if let name = start.name { start = middle(try await find(name)) }
+      if let name = end.name { end = middle(try await find(name)) }
+      return .drag(start, to: end)
     case .confirm(let time, let spot):
       guard let name = spot.name else { return action }
       return .confirm(milliseconds: time, at: middle(try await find(name)))

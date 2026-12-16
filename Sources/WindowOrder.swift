@@ -22,11 +22,12 @@ struct WindowInfo: Equatable {
     return Dictionary(windows.filter { owners.contains($0.process) }.map { ($0.id, isPrivate($0.title)) }) { $0 || $1 }
   }
 
-  /// Other apps' windows, front to back.
-  static func visible() -> [WindowInfo] {
+  /// Other apps' windows, front to back. OpenDive's ordinary windows can be added, but never the
+  /// clear ones it draws on, which cover the whole screen.
+  static func visible(own: Bool = false) -> [WindowInfo] {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
     return list.compactMap { window in
-      guard let process = window[kCGWindowOwnerPID] as? pid_t, process != ProcessInfo.processInfo.processIdentifier,
+      guard let process = window[kCGWindowOwnerPID] as? pid_t, process != ProcessInfo.processInfo.processIdentifier || own && window[kCGWindowLayer] as? Int == 0,
         (window[kCGWindowAlpha] as? Double ?? 1) > 0.05, let id = window[kCGWindowNumber] as? UInt32,
         let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds)
       else { return nil }

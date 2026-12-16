@@ -33,6 +33,18 @@
       case "new": app.session.newConversation()
       case "settings": app.windows.showSettings(app, page: SettingsPage(rawValue: rest))
       case "log": app.windows.showLog(app)
+      case "practice":
+        app.windows.showPractice(app)
+        if let area = NSScreen.screens.first?.visibleFrame { app.windows.practice?.setFrameTopLeftPoint(CGPoint(x: area.midX, y: area.maxY - 20)) }
+      case "seen":
+        // Saves the picture the model would get now, to check what is left out of it.
+        Task {
+          do {
+            let look = try await app.runner.look(after: nil)
+            try look.frames.last?.jpeg.write(to: URL(filePath: rest))
+            Log.shared.add(.info, "Seen:\n" + look.facts)
+          } catch { Log.shared.add(.problem, error.localizedDescription) }
+        }
       case "notes": app.windows.showNotes(app)
       case "welcome": app.windows.showWelcome(app)
       case "close": NSApp.windows.filter { $0.styleMask.contains(.closable) }.forEach { $0.close() }

@@ -168,6 +168,7 @@ struct Look {
     var tried: [(picture: [UInt8], steps: [String])] = []
     var stuck = 0
     var checking = false
+    var reminded = false
     var lastSignature: [UInt8] = []
 
     for step in 1...max(1, preferences.maxSteps) {
@@ -193,8 +194,11 @@ struct Look {
         }
         checking = true
       } else if !reply.touched, !reply.wantsAnswer, reply.problems == 0 {
-        // Only words, so the person has their answer.
-        return try complete(nil)
+        // Only words. That's the answer, unless the model says what it will do next and then stops.
+        guard !reminded, reply.announced || !tried.isEmpty, !reply.text.contains("?") else { return try complete(nil) }
+        reminded = true
+        answer = ""
+        results = ["You described a step but did not do it. Carry on with commands now, or finish with done if the picture shows the result."]
       }
       // Doing the same from the same screen again means going in circles, even with other steps in between.
       let before = tried.filter { $0.steps == reply.steps && Frame.change($0.picture, picture) < 0.01 }.count
@@ -252,6 +256,8 @@ struct Look {
     var touched = false
     /// A command asked for information, such as reading a file.
     var wantsAnswer = false
+    /// It said what it is about to do.
+    var announced = false
     var problems = 0
     var acted: Double?
     /// An app was opened, so positions in this picture no longer mean anything.
@@ -396,6 +402,7 @@ struct Look {
         return false
       case .status(let text):
         status = text
+        reply.announced = true
         try nameTask(text)
         return false
       case .done(let words):
@@ -498,6 +505,7 @@ struct Look {
       return ["click", button == .left ? "" : button.rawValue, spot.map(at) ?? "", count > 1 ? "x\(count)" : ""].filter { !$0.isEmpty }.joined(separator: " ")
     case .scroll(let dy, let dx): return dx == 0 ? "scroll \(Int(dy))" : "scroll \(Int(dy)),\(Int(dx))"
     case .holdButton(let button): return "drag \(button.rawValue)"
+    case .drag(let start, let end): return "drag \(at(start)) to \(at(end))"
     case .confirm(let ms, let spot): return "confirm \(Int(ms)) \(at(spot))"
     case .cancelConfirm: return "confirm cancel"
     case .press(let chord): return "press \(keys(chord))"

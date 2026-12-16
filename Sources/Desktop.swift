@@ -168,6 +168,7 @@ actor Desktop {
     }
     try press(button, at: sink.pointer, clicks: 1)
   }
+  func letGo(_ button: MouseButton) throws { try lift(button, at: sink.pointer) }
   private func press(_ button: MouseButton, at point: CGPoint, clicks: Int64) throws {
     let event = mouse(button, down: true, at: point, clicks: clicks)
     try send(event)

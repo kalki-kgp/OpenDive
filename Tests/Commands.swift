@@ -15,6 +15,13 @@ func testCommands() async throws {
   expectEqual(try parse("scroll -300"), .scroll(dy: -300, dx: 0), "scroll")
   expectEqual(try parse("confirm 800 5,6"), .confirm(milliseconds: 800, at: Spot(x: 5, y: 6)), "confirm")
   expectEqual(try parse("confirm cancel"), .cancelConfirm, "confirm cancel")
+  expectEqual(try parse("drag"), .holdButton(.left), "drag alone holds the button")
+  expectEqual(try parse("drag right"), .holdButton(.right), "with another button")
+  let drag = Action.drag(Spot(x: 1, y: 2), to: Spot(x: 30, y: 40))
+  for line in ["drag 1,2 30,40", "drag 1,2 to 30,40", "drag 1,2 -> 30,40"] { expectEqual(try parse(line), drag, line) }
+  expectEqual(
+    try parse("drag \"Dentist 10:00\" to \"Friday\""), .drag(Spot(x: 0, y: 0, name: "Dentist 10:00"), to: Spot(x: 0, y: 0, name: "Friday")), "drag by name")
+  expectProblem("drag to one place") { _ = try parse("drag 1,2") }
   expectProblem("relative confirm") { _ = try parse("confirm 800 +5,6") }
   expectProblem("angle range") { _ = try parse("angle 400") }
   expectProblem("not a number") { _ = try parse("move nan,3") }

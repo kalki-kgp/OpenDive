@@ -135,10 +135,13 @@ enum ActionParser {
       guard !at.isRelative else { throw Problem("confirm needs an absolute position.") }
       return .confirm(milliseconds: ms, at: at)
     case "drag":
-      guard let button = MouseButton(rawValue: rest.isEmpty ? "left" : rest.lowercased()) else {
-        throw Problem("drag takes left, right or middle.")
-      }
-      return .holdButton(button)
+      if let button = MouseButton(rawValue: rest.isEmpty ? "left" : rest.lowercased()) { return .holdButton(button) }
+      // Two places, with or without "to" between them.
+      let (from, tail) = startingName(rest) ?? split(rest)
+      let words = split(tail)
+      let to = ["to", "->", "→"].contains(words.0.lowercased()) ? words.1 : tail
+      guard !to.isEmpty, let start = try? spot(from), let end = try? spot(to) else { throw Problem("Write it as drag X,Y X,Y or drag \"NAME\" X,Y.") }
+      return .drag(start, to: end)
     case "release":
       guard rest.isEmpty else { throw Problem("release takes nothing after it. It lets go of everything.") }
       return .release
@@ -242,6 +245,12 @@ enum ActionParser {
   /// Splits `"Save As…" double` into the quoted name, quotes included, and what follows it.
   static func named(_ text: String) -> (String, String)? {
     guard let first = text.first, quotes.contains(first), let end = text.dropFirst().lastIndex(where: quotes.contains) else { return nil }
+    return (String(text[...end]), text[text.index(after: end)...].trimmingCharacters(in: .whitespaces))
+  }
+
+  /// Like `named`, but ends at the first closing quote, for commands that take two names.
+  private static func startingName(_ text: String) -> (String, String)? {
+    guard let first = text.first, quotes.contains(first), let end = text.dropFirst().firstIndex(where: quotes.contains) else { return nil }
     return (String(text[...end]), text[text.index(after: end)...].trimmingCharacters(in: .whitespaces))
   }
 
