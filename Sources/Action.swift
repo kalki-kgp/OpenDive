@@ -14,6 +14,8 @@ struct Spot: Equatable {
   var y: Double
   var relativeX = false
   var relativeY = false
+  /// The control meant, by the name the app gives it. Its place is looked up when the step runs.
+  var name: String?
   var isRelative: Bool { relativeX || relativeY }
 }
 
@@ -122,6 +124,13 @@ enum Action: Equatable {
     }
   }
   /// Whether the action changes something outside OpenDive.
+  /// Changes the picture without touching an app, so the result should be checked too.
+  var needsALook: Bool {
+    switch self {
+    case .draw, .erase, .ink, .display, .canvas(.open): true
+    default: false
+    }
+  }
   var touchesMac: Bool { scope == .pointer || scope == .button || scope == .keyboard }
 }
 

@@ -1,0 +1,216 @@
+import AppKit
+import ApplicationServices
+
+/// A button, field or menu item on screen, as the app itself reports it.
+struct Control: Equatable, Sendable {
+  var kind: String
+  var name: String
+  var frame: CGRect
+  var note = ""
+}
+
+/// Lists what can be clicked, with exact positions. Pictures alone leave a small model guessing
+/// between neighbouring buttons. Only names are read, never what's written in a field.
+enum ControlReader {
+  private static let kinds: [String: String] = [
+    kAXButtonRole: "button", kAXCheckBoxRole: "checkbox", kAXRadioButtonRole: "option", kAXPopUpButtonRole: "pop-up",
+    kAXMenuButtonRole: "menu button", kAXTextFieldRole: "field", kAXTextAreaRole: "text area", kAXComboBoxRole: "field",
+    "AXLink": "link", kAXSliderRole: "slider", kAXIncrementorRole: "stepper", kAXDisclosureTriangleRole: "disclosure",
+    kAXMenuItemRole: "menu item", kAXMenuBarItemRole: "menu", kAXRowRole: "row", kAXTabGroupRole: "",
+  ]
+  private static let attributes =
+    [
+      kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute,
+      kAXSizeAttribute, kAXChildrenAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXValueAttribute,
+      kAXPlaceholderValueAttribute, kAXHelpAttribute,
+    ] as [String]
+
+  /// What's in front on one display. Gives up after the time given, with what it has so far.
+  static func visible(process: pid_t, in display: CGRect, limit: Int = 110, seconds: Double = 0.35) -> [Control] {
+    let end = ProcessInfo.processInfo.systemUptime + seconds
+    let app = AXUIElementCreateApplication(process)
+    AXUIElementSetMessagingTimeout(app, 0.15)
+    var found: [Control] = []
+    // An open menu covers everything else, so it's listed alone.
+    if let bar = element(app, kAXMenuBarAttribute) {
+      let items = children(bar).compactMap { read($0) }
+      if let open = items.first(where: { $0.selected }), let menu = children(open.element).first {
+        collect(menu, clip: display, into: &found, limit: limit, end: end)
+        if !found.isEmpty { return found }
+      }
+      found += items.compactMap { $0.control(clip: display) }
+    }
+    let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
+    if let window, let item = read(window) {
+      collect(window, clip: item.frame.intersection(display), into: &found, limit: limit, end: end)
+    }
+    return found
+  }
+  /// The icons at the right end of the menu bar, such as the clock and Wi-Fi.
+  static func statusItems(in display: CGRect) -> [Control] {
+    let names: Set<String> = ["com.apple.controlcenter", "com.apple.systemuiserver", "com.apple.Spotlight", "com.apple.TextInputMenuAgent"]
+    return NSWorkspace.shared.runningApplications.filter { names.contains($0.bundleIdentifier ?? "") }.flatMap { app -> [Control] in
+      let root = AXUIElementCreateApplication(app.processIdentifier)
+      AXUIElementSetMessagingTimeout(root, 0.1)
+      guard let bar = element(root, "AXExtrasMenuBar") else { return [] }
+      return children(bar).compactMap { read($0)?.control(clip: display, kind: "menu bar icon") }
+    }
+  }
+
+  /// Finds the control meant by a name. Case and punctuation don't matter, and the start of a long
+  /// name is enough when only one fits.
+  static func find(_ name: String, in controls: [Control]) throws -> Control? {
+    func simple(_ s: String) -> String {
+      let kept = s.lowercased().filter { $0.isLetter || $0.isNumber }
+      return kept.isEmpty ? s.trimmingCharacters(in: .whitespaces) : kept
+    }
+    let wanted = simple(name)
+    let usable = controls.filter { !$0.name.isEmpty }
+    for fits in [{ simple($0) == wanted }, { simple($0).hasPrefix(wanted) }, { simple($0).contains(wanted) }] as [(String) -> Bool] {
+      var found = usable.filter { fits($0.name) }
+      if found.count > 1 {
+        // The same thing is often listed twice, such as a row and the text in it.
+        let first = found[0].frame.insetBy(dx: -4, dy: -4)
+        if found.allSatisfy({ first.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) { found = [found[0]] }
+      }
+      if found.count == 1 {
+        guard !found[0].note.contains("disabled") else { throw Problem("“\(found[0].name)” is disabled right now.") }
+        return found[0]
+      }
+      if found.count > 1 { throw Problem("\(found.count) things are called “\(name)”. Use the position of the one you mean.") }
+    }
+    return nil
+  }
+
+  static func text(_ controls: [Control], _ space: PictureSpace) -> String {
+    controls.map { control in
+      let spot = space.spot(CGPoint(x: control.frame.midX, y: control.frame.midY))
+      let note = control.note.isEmpty ? "" : " (\(control.note))"
+      return "\(control.name.isEmpty ? "" : "\"\(control.name)\" ")\(control.kind) \(Int(spot.x.rounded())),\(Int(spot.y.rounded()))\(note)"
+    }.joined(separator: "\n")
+  }
+
+  // MARK: Reading
+
+  private struct Item {
+    var element: AXUIElement
+    var role = ""
+    var subrole = ""
+    var title = ""
+    var about = ""
+    var hint = ""
+    var frame = CGRect.zero
+    var children: [AXUIElement] = []
+    var enabled = true
+    var focused = false
+    var number: Int?
+    var words = ""
+    var selected: Bool { role == kAXMenuBarItemRole && ControlReader.flag(element, kAXSelectedAttribute) }
+
+    func control(clip: CGRect, kind: String? = nil) -> Control? {
+      guard let kind = kind ?? ControlReader.kinds[role], !kind.isEmpty, frame.width > 3, frame.height > 3,
+        clip.contains(CGPoint(x: frame.midX, y: frame.midY))
+      else { return nil }
+      var name = [title, about, hint].first { !$0.isEmpty } ?? ""
+      if role == kAXRowRole { name = ControlReader.label(inside: self) }
+      let isField = role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole
+      // Nothing to say about an unnamed button. The picture has to do.
+      guard !name.isEmpty || isField else { return nil }
+      var notes: [String] = []
+      if role == kAXCheckBoxRole || role == kAXRadioButtonRole, let number { notes.append(number == 0 ? "off" : "on") }
+      if focused, isField { notes.append("typing goes here") }
+      if !enabled { notes.append("disabled") }
+      return Control(
+        kind: subrole == kAXSecureTextFieldSubrole ? "password field" : kind,
+        name: String(name.replacingOccurrences(of: "\n", with: " ").prefix(60)), frame: frame, note: notes.joined(separator: ", "))
+    }
+  }
+  private static func collect(_ root: AXUIElement, clip: CGRect, into found: inout [Control], limit: Int, end: Double) {
+    var waiting = [root]
+    var next = 0
+    while next < waiting.count, next < 2_500, found.count < limit, ProcessInfo.processInfo.systemUptime < end {
+      defer { next += 1 }
+      guard let item = read(waiting[next]) else { continue }
+      // A part that's scrolled out of view has nothing to click inside it either.
+      if next > 0, item.frame.width > 0, item.frame.height > 0, !item.frame.intersects(clip) { continue }
+      if next > 0, let control = item.control(clip: clip) { found.append(control) }
+      waiting += item.children.prefix(300)
+    }
+  }
+  private static func read(_ element: AXUIElement) -> Item? {
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, AXCopyMultipleAttributeOptions(), &raw) == .success,
+      let values = raw as? [AnyObject], values.count == attributes.count
+    else { return nil }
+    func words(_ i: Int) -> String { (values[i] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+    var item = Item(element: element)
+    (item.role, item.subrole, item.title, item.about) = (words(0), words(1), words(2), words(3))
+    var (origin, size) = (CGPoint.zero, CGSize.zero)
+    if CFGetTypeID(values[4]) == AXValueGetTypeID() { AXValueGetValue(values[4] as! AXValue, .cgPoint, &origin) }
+    if CFGetTypeID(values[5]) == AXValueGetTypeID() { AXValueGetValue(values[5] as! AXValue, .cgSize, &size) }
+    item.frame = CGRect(origin: origin, size: size)
+    item.children = values[6] as? [AXUIElement] ?? []
+    item.enabled = (values[7] as? Bool) ?? true
+    item.focused = (values[8] as? Bool) ?? false
+    item.number = (values[9] as? NSNumber)?.intValue
+    if item.role == kAXStaticTextRole { item.words = words(9) }
+    item.hint = words(10).isEmpty ? words(11) : words(10)
+    return item
+  }
+  /// The first words inside a list row.
+  private static func label(inside row: Item) -> String {
+    var waiting = row.children
+    var next = 0
+    while next < waiting.count, next < 12 {
+      defer { next += 1 }
+      guard let item = read(waiting[next]) else { continue }
+      if !item.words.isEmpty { return item.words }
+      if !item.title.isEmpty { return item.title }
+      waiting += item.children
+    }
+    return ""
+  }
+  private static func element(_ owner: AXUIElement, _ name: String) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(owner, name as CFString, &value) == .success, let value,
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    return (value as! AXUIElement)
+  }
+  private static func children(_ owner: AXUIElement) -> [AXUIElement] {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(owner, kAXChildrenAttribute as CFString, &value)
+    return value as? [AXUIElement] ?? []
+  }
+  private static func flag(_ owner: AXUIElement, _ name: String) -> Bool {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(owner, name as CFString, &value)
+    return value as? Bool ?? false
+  }
+}
+
+/// Notices a reply that has started going round in circles.
+@MainActor struct LoopGuard {
+  private var last = ""
+  private var repeats = 0
+  private var total = 0
+  static let most = 60
+
+  /// Returns why to stop, when this step is one too many.
+  mutating func take(_ action: Action) -> String? {
+    total += 1
+    let name = Session.describe(action)
+    repeats = name == last ? repeats + 1 : 1
+    last = name
+    // Pressing an arrow key many times is normal. Clicking one spot over and over isn't.
+    let allowed: Int
+    switch action {
+    case .press, .scroll: allowed = 25
+    case .move, .click, .confirm, .open, .hotkey, .text, .draw: allowed = 4
+    default: allowed = 8
+    }
+    if repeats > allowed { return "you wrote “\(name)” again and again" }
+    if total > Self.most { return "that was more than \(Self.most) steps without looking" }
+    return nil
+  }
+}

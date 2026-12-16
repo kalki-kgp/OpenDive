@@ -16,6 +16,22 @@ func testScreen() async throws {
   expectEqual(Frame.story(moving, count: 5, window: 0.5).allSatisfy { $0.time > 2.1 }, true, "only recent frames")
   expectEqual(ScreenFeed.size(of: CGSize(width: 1470, height: 956), width: 1281), CGSize(width: 1280, height: 832), "even size")
 
+  // Controls are listed in the model's own units
+  let space = PictureSpace(display: CGRect(x: 0, y: 0, width: 1470, height: 956), picture: CGSize(width: 1280, height: 832), coordinates: .thousand)
+  expectEqual(
+    ControlReader.text([Control(kind: "button", name: "7", frame: CGRect(x: 294, y: 660, width: 50, height: 50), note: "")], space),
+    "\"7\" button 217,717", "a control's middle")
+  func control(_ name: String, _ x: Double = 0, _ note: String = "") -> Control {
+    Control(kind: "button", name: name, frame: CGRect(x: x, y: 0, width: 20, height: 20), note: note)
+  }
+  let controls = [control("Save"), control("Save As…", 40), control("%", 80), control("Delete", 120, "disabled"), control("Edit", 160), control("Edit", 400)]
+  expectEqual(try ControlReader.find("save", in: controls)?.name, "Save", "the exact name wins over a longer one")
+  expectEqual(try ControlReader.find("save as", in: controls)?.name, "Save As…", "punctuation doesn't matter")
+  expectEqual(try ControlReader.find("%", in: controls)?.name, "%", "a name that's only a sign")
+  expectEqual(try ControlReader.find("Print", in: controls), nil, "not there")
+  expectProblem("two with one name") { _ = try ControlReader.find("Edit", in: controls) }
+  expectProblem("disabled") { _ = try ControlReader.find("Delete", in: controls) }
+
   // Drawing
   let place: (Spot) -> CGPoint = { CGPoint(x: $0.x, y: $0.y) }
   let inkPlace: (Spot, CGPoint?) -> CGPoint = { s, last in

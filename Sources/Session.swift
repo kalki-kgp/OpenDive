@@ -269,10 +269,21 @@ struct Look {
     var first = true
     var written = 0
 
+    var loop = LoopGuard()
+    var cut = false
+
     func take(_ items: [Result<Action, Problem>]) async throws {
       for item in items {
         try check(mine)
         if skipping { return }
+        if case .success(let action) = item, let why = loop.take(action) {
+          skipping = true
+          cut = true
+          reply.problems += 1
+          reply.results.append("stopped: \(why). Look at the picture and work out each position again.")
+          Log.shared.add(.problem, "Cut the reply short: \(why)")
+          return
+        }
         switch item {
         case .failure(let problem):
           reply.problems += 1
@@ -282,8 +293,10 @@ struct Look {
         }
       }
     }
-    for try await event in engine.reply(to: EngineRequest(system: system, turns: turns + [current])) {
+    stream: for try await event in engine.reply(to: EngineRequest(system: system, turns: turns + [current])) {
       try check(mine)
+      // Leaving the loop also stops the model writing, so nothing more is paid for.
+      if cut { break stream }
       switch event {
       case .thinking(let text): thought += text
       case .retry(let count, let why): Log.shared.add(.info, "Try \(count + 1): \(why)")
@@ -314,6 +327,8 @@ struct Look {
     speed = writing > 0.05 ? Double(written) / writing : 0
     if !thought.isEmpty { Log.shared.add(.thinking, thought) }
     Log.shared.add(.model, reply.text + String(format: "\n(first words after %.2fs, %.2fs in all)", latency, (ContinuousClock.now - began) / .seconds(1)))
+    if cut { reply.text = Self.withoutRepeats(reply.text) }
+    reply.results = Self.collapsed(reply.results)
     guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw Problem("\(connection.name) sent an empty reply.")
     }
@@ -326,6 +341,22 @@ struct Look {
       }
     }
     return reply
+  }
+
+  /// A repeated line is kept once. A model shown its own loop tends to carry on with it.
+  static func withoutRepeats(_ text: String) -> String {
+    var lines: [Substring] = []
+    // The last line was still being written.
+    let whole = text[..<(text.lastIndex(of: "\n") ?? text.endIndex)]
+    for line in whole.split(separator: "\n") where line != lines.last { lines.append(line) }
+    return lines.joined(separator: "\n")
+  }
+  static func collapsed(_ results: [String]) -> [String] {
+    var out: [(text: String, count: Int)] = []
+    for result in results {
+      if out.last?.text == result { out[out.count - 1].count += 1 } else { out.append((result, 1)) }
+    }
+    return out.map { $0.count > 1 ? "\($0.text) (\($0.count) times)" : $0.text }
   }
 
   /// Runs one step. Returns true when the rest of the reply should be skipped.
@@ -370,7 +401,7 @@ struct Look {
         Log.shared.add(.action, name)
         let result = try await hands.perform(action, in: look)
         try check(mine)
-        if action.touchesMac || { if case .display = action { true } else { false } }() {
+        if action.touchesMac || action.needsALook {
           reply.touched = true
           reply.acted = ProcessInfo.processInfo.systemUptime
         }
@@ -410,8 +441,10 @@ struct Look {
     Log.shared.add(.info, "Started a new context window")
   }
 
+  /// One line for the log, the model and the steps shown on screen.
   static func describe(_ action: Action) -> String {
     func at(_ s: Spot) -> String {
+      if let name = s.name { return "“\(name)”" }
       func n(_ v: Double, _ relative: Bool) -> String { (relative && v >= 0 ? "+" : "") + (v == v.rounded() ? String(Int(v)) : String(v)) }
       return "\(n(s.x, s.relativeX)),\(n(s.y, s.relativeY))"
     }
@@ -434,7 +467,8 @@ struct Look {
     case .release: return "release"
     case .sleep(let ms): return "sleep \(Int(ms))"
     case .wait(let time): return "wait \(time)"
-    case .draw(let mark, _): return "draw \(mark.kind.rawValue)\(mark.id.map { " \($0)" } ?? "")"
+    case .draw(let mark, _):
+      return "draw \(mark.kind.rawValue)" + (mark.points.first?.name.map { " “\($0)”" } ?? "") + (mark.id.map { " \($0)" } ?? "")
     case .erase(let id, _): return "erase \(id)"
     case .clear: return "clear"
     case .canvas: return "canvas"

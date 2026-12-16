@@ -27,7 +27,6 @@ import SwiftUI
   private var splitting: Task<Void, Never>?
   private var recordingNow: RecordingSettings?
   private var skipPause = false
-  private var lastUserInput = 0.0
 
   init(_ preferences: Preferences) {
     self.preferences = preferences
@@ -72,7 +71,9 @@ import SwiftUI
   }
   private func show(_ target: DisplayInfo) async throws {
     recordingNow = preferences.recording.saves ? preferences.recording : nil
-    try await feed.start(target, preferences.video, recording: recordingNow)
+    // Ready before the feed starts, so drawings show up in its pictures.
+    _ = surfaces.overlay(target)
+    try await feed.start(target, preferences.video, drawings: surfaces.drawingWindows, recording: recordingNow)
     display = target
     splitting?.cancel()
     guard let options = recordingNow, options.splitMinutes > 0 else { return }
@@ -136,14 +137,22 @@ import SwiftUI
     }
     let drawn = surfaces.summary
     if !drawn.isEmpty { lines.append("Drawn so far: \(drawn).") }
+    if preferences.video.listsControls {
+      let began = ContinuousClock.now
+      let controls = await controls()
+      if !controls.isEmpty { lines.append("CONTROLS\n" + ControlReader.text(controls, space)) }
+      let time = (ContinuousClock.now - began) / .milliseconds(1)
+      if time > 250 { Log.shared.add(.info, "Reading \(controls.count) controls in \(front) took \(Int(time)) ms") }
+    }
     return lines.joined(separator: "\n")
   }
   func userActed(since time: Double) -> Bool { watch.lastTaken() > time }
 
   // MARK: Acting
 
-  func perform(_ action: Action, in look: Look) async throws -> String {
-    try await makeRoom(for: action)
+  func perform(_ asked: Action, in look: Look) async throws -> String {
+    try await makeRoom(for: asked)
+    let action = try await located(asked, look.space)
     if action.touchesMac {
       try await check(action, look)
       if action.scope == .pointer || action.scope == .button { pointer.show(preferences.pointerStyle, from: home()) }
@@ -197,7 +206,10 @@ import SwiftUI
       surfaces.refresh()
     case .clear(let canvas):
       if canvas == nil { surfaces.clearAll() } else { try surface(canvas, space).0.board.clear() }
-    case .canvas(let canvas): return try surfaces.perform(canvas)
+    case .canvas(let canvas):
+      let result = try surfaces.perform(canvas)
+      if case .open = canvas { await feed.include(surfaces.drawingWindows) }
+      return result
     case .ink(let ink):
       let (model, place, length) = try surface(nil, space)
       if let tool = ink.tool, preferences.disabledTools.contains(tool.rawValue) { throw Problem("\(tool.rawValue) is turned off in Settings.") }
@@ -208,6 +220,62 @@ import SwiftUI
     }
     return ""
   }
+  // MARK: Finding controls by name
+
+  private func controls() async -> [Control] {
+    guard let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    else { return [] }
+    let (process, area) = (app.processIdentifier, display.bounds)
+    return await Task.detached(priority: .userInitiated) {
+      ControlReader.visible(process: process, in: area) + ControlReader.statusItems(in: area)
+    }.value
+  }
+  /// Waits a moment for the control, since the step before may have just opened its window or menu.
+  private func find(_ name: String) async throws -> Control {
+    let end = ContinuousClock.now + .seconds(2)
+    var last: [Control] = []
+    repeat {
+      last = await controls()
+      if let found = try ControlReader.find(name, in: last) { return found }
+      try await Task.sleep(for: .milliseconds(80))
+    } while ContinuousClock.now < end
+    throw Problem("There is nothing called “\(name)” on screen. Use a name from CONTROLS, or a position.")
+  }
+  /// Swaps names for positions, read from the app just before the step.
+  private func located(_ action: Action, _ space: PictureSpace) async throws -> Action {
+    func middle(_ control: Control) -> Spot { space.spot(CGPoint(x: control.frame.midX, y: control.frame.midY)) }
+    switch action {
+    case .move(let spot, let speed):
+      guard let name = spot.name else { return action }
+      return .move(middle(try await find(name)), speed: speed)
+    case .click(let button, let spot?, let count):
+      guard let name = spot.name else { return action }
+      return .click(button, at: middle(try await find(name)), count: count)
+    case .confirm(let time, let spot):
+      guard let name = spot.name else { return action }
+      return .confirm(milliseconds: time, at: middle(try await find(name)))
+    case .draw(var mark, let canvas):
+      guard let name = mark.points.first?.name else { return action }
+      let frame = try await find(name).frame
+      switch mark.kind {
+      case .circle:
+        mark.points = [space.spot(CGPoint(x: frame.midX, y: frame.midY))]
+        let radius = max(16, hypot(frame.width, frame.height) / 2 + 4)
+        mark.radius = radius / space.length(1)
+      case .label:
+        // Under the control, or above it near the bottom of the screen.
+        let below = frame.maxY + 60 < space.display.maxY
+        let x = min(frame.minX, space.display.maxX - 20 - Double(mark.text.count) * 10)
+        mark.points = [space.spot(CGPoint(x: max(space.display.minX + 4, x), y: below ? frame.maxY + 10 : frame.minY - 44))]
+      default:
+        let around = frame.insetBy(dx: -5, dy: -5).intersection(space.display)
+        mark.points = [space.spot(around.origin), space.spot(CGPoint(x: around.maxX - 1, y: around.maxY - 1))]
+      }
+      return .draw(mark, canvas: canvas)
+    default: return action
+    }
+  }
+
   func letGo() async {
     await desktop.release()
     if let display { surfaces.rest(display) }

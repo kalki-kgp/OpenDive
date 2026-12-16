@@ -14,6 +14,8 @@ struct VideoSettings: Codable, Equatable {
   /// Let the model see OpenDive's own windows and drawings.
   var showsOpenDive = false
   var showsPointer = true
+  /// Add the names and exact positions of buttons and fields, which makes clicks land.
+  var listsControls = true
   /// Add a small picture of every other display.
   var showsOtherDisplays = true
 }
@@ -90,7 +92,8 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   static var allowed: Bool { CGPreflightScreenCaptureAccess() }
   var isRunning: Bool { lock.withLock { stream != nil } }
 
-  func start(_ display: DisplayInfo, _ settings: VideoSettings, recording options: RecordingSettings? = nil) async throws {
+  /// `drawings` are OpenDive's own windows the model should see: what it drew, never the composer.
+  func start(_ display: DisplayInfo, _ settings: VideoSettings, drawings: Set<CGWindowID> = [], recording options: RecordingSettings? = nil) async throws {
     await stop()
     let content: SCShareableContent
     do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) } catch {
@@ -100,7 +103,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       throw Problem("Display \(display.number) is not connected.")
     }
     let mine = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-    let filter = SCContentFilter(display: source, excludingApplications: settings.showsOpenDive ? [] : mine, exceptingWindows: [])
+    let filter = SCContentFilter(display: source, excludingApplications: settings.showsOpenDive ? [] : mine, exceptingWindows: content.windows.filter { drawings.contains($0.windowID) })
     let config = SCStreamConfiguration()
     let size = Self.size(of: display.bounds.size, width: settings.width)
     config.width = Int(size.width)
@@ -121,6 +124,17 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       self.display = display
       self.settings = settings
     }
+  }
+
+  /// Shows the model a window that opened after the feed started.
+  func include(_ drawings: Set<CGWindowID>) async {
+    guard let stream = lock.withLock({ self.stream }), let display, !settings.showsOpenDive,
+      let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+      let source = content.displays.first(where: { $0.displayID == display.id })
+    else { return }
+    let mine = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+    let shown = content.windows.filter { drawings.contains($0.windowID) }
+    try? await stream.updateContentFilter(SCContentFilter(display: source, excludingApplications: mine, exceptingWindows: shown))
   }
 
   private static func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {

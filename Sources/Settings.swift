@@ -89,8 +89,9 @@ struct SettingsView: View {
     } footer: { Text("Larger pictures make small text easier to read, and cost more on paid models.") }
     Section {
       Toggle("Include the pointer", isOn: $app.preferences.video.showsPointer)
+      Toggle("Include the names and positions of buttons", isOn: $app.preferences.video.listsControls)
       Toggle("Include small pictures of other displays", isOn: $app.preferences.video.showsOtherDisplays)
-      Toggle("Let the model see OpenDive and its drawings", isOn: $app.preferences.video.showsOpenDive)
+      Toggle("Let the model see OpenDive itself", isOn: $app.preferences.video.showsOpenDive)
     }
     Section("Display to work on") {
       ForEach(DisplayInfo.all()) { display in

@@ -147,6 +147,25 @@ extension Array where Element == Substring {
   await session.finish()
   expect(engine.requests.count == 4 || session.problem != nil, "a limit on rounds")
 
+  // A model that gets stuck repeating itself inside one reply
+  (session, engine, hands) = try make([Array(repeating: "click 240,700", count: 200).joined(separator: "\n"), "done Ok."])
+  session.submit("press the button")
+  await session.finish()
+  expectEqual(hands.done.count, 4, "a loop is cut short")
+  expect(engine.requests[1].turns.last!.text.contains("again and again"), "the model is told why")
+  expectEqual(engine.requests[1].turns[1].text.components(separatedBy: "click").count - 1, 1, "and doesn't see its loop again")
+  (session, engine, hands) = try make(["click 1,1\n" + Array(repeating: "press down", count: 12).joined(separator: "\n"), "done Ok."])
+  session.submit("go down twelve")
+  await session.finish()
+  expectEqual(hands.done.count, 13, "pressing an arrow key often is fine")
+  expect(engine.requests[1].turns.last!.text.contains("ok: press down (12 times)"), "repeats are reported once")
+
+  // Drawing is checked like any other change
+  (session, engine, hands) = try make(["circle 1,1,5 red\ndone Circled.", "done Circled it."])
+  session.submit("circle the clock")
+  await session.finish()
+  expectEqual(engine.requests.count, 2, "looks at what it drew")
+
   // Files and memory
   (session, engine, hands) = try make([
     "files write preferences.md\nUse metric units.\nEND\nsay I'll remember that.", "done I'll remember that.",
@@ -189,7 +208,10 @@ extension Array where Element == Substring {
   expect(SafetyReview.verdict("hmm") != nil, "unclear means blocked")
 
   // Settings survive new versions
-  let old = #"{"maxSteps":12,"voice":"broken","topOffset":30}"#
-  let read = try JSONDecoder().decode(Preferences.self, from: Data(old.utf8))
+  let old = #"{"maxSteps":12,"voice":"broken","topOffset":30,"video":{"width":960},"connections":[{"id":"\#(UUID())","name":"Mine","key":{"keychain":{"_0":"item"}}},{"name":7}]}"#
+  let read = Preferences.read(Data(old.utf8))
   expect(read.maxSteps == 12 && read.topOffset == 30 && read.voice == VoiceSettings(), "one bad setting doesn't lose the rest")
+  expect(read.video.width == 960 && read.video.listsControls, "a new setting in a group keeps the group")
+  expect(read.connections.map(\.name) == ["Mine"] && read.connections.first?.key == .keychain("item"), "connections are kept")
+  expectEqual(Preferences.read(try JSONEncoder().encode(read)), read, "saving and reading gives the same settings")
 }

@@ -87,4 +87,14 @@ func testCommands() async throws {
 
   var fenced = ActionReader()
   expectEqual(fenced.feed("```\n1. click 5,5\n- press return\n```\n").count, 2, "fences and bullets are ignored")
+
+  // Controls by name
+  expectEqual(try ActionParser.parse("click \"Save As…\""), .click(.left, at: Spot(x: 0, y: 0, name: "Save As…"), count: 1), "click a name")
+  expectEqual(try ActionParser.parse("click right \"my notes.txt\" double"), .click(.right, at: Spot(x: 0, y: 0, name: "my notes.txt"), count: 2), "with a button and count")
+  expectEqual(try ActionParser.parse("click “OK”"), .click(.left, at: Spot(x: 0, y: 0, name: "OK"), count: 1), "curly quotes")
+  expectEqual(try ActionParser.parse("move \"File\""), .move(Spot(x: 0, y: 0, name: "File"), speed: nil), "point at a name")
+  if case .draw(let mark, _) = try ActionParser.parse("label \"Clock\" red : The time") {
+    expect(mark.points.first?.name == "Clock" && mark.text == "The time" && mark.color == Tint("red"), "label a name")
+  } else { expect(false, "label a name") }
+  expectProblem("an empty name") { _ = try ActionParser.parse("click \"\"") }
 }

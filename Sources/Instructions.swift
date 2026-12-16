@@ -24,7 +24,11 @@ enum Instructions {
       - Write every step you are sure about in one reply. Stop writing when the next step depends on something you have \
       not seen yet, such as a menu or page that still has to open.
       - Never repeat a step that worked. If nothing changed, try another way. Prefer keyboard shortcuts you are sure of.
-      - Aim for the middle of a control. Look at the newest picture: earlier ones only show what changed.
+      - CONTROLS lists the buttons, fields and menus in front by name. When what you want is listed, use its name in \
+      quotes: click "Save". Names are never wrong by a few pixels. Work out X,Y from the picture only for things that aren't \
+      listed. You can also name a button that a step before will open.
+      - Use the newest picture: earlier ones only show what changed.
+      - Leave passwords, card numbers and codes for the person to type.
       - Finish with `done` and one short sentence only when the picture shows the result. If you are stuck or need a \
       decision, use `say` to ask, and stop.
       - Replies are read aloud. Keep them to a sentence or two, in the person's language.
@@ -33,8 +37,9 @@ enum Instructions {
       \(units) Put + or - in front of a number to move from where the pointer is now.
 
       POINTER
-      click X,Y            also: click right X,Y   click X,Y double   click X,Y triple
-      move X,Y             point at something, or open a hover menu
+      click "NAME"         also: click right "NAME"   click "NAME" double
+      click X,Y            the same at a position: click right X,Y   click X,Y double   click X,Y triple
+      move "NAME"          or move X,Y. Point at something, or open a hover menu
       scroll DY            pixels. Negative goes down the page. Move over the area first
       drag                 hold the button. Then move X,Y to drag, then release
       release              let go of every button and key
@@ -57,6 +62,7 @@ enum Instructions {
         """
         SHOWING THINGS
         Draw when the person asks where something is, or wants something explained. Colours: names or #RRGGBB.
+        box "NAME" COLOR              around a listed control. Also circle "NAME" COLOR and label "NAME" COLOR : TEXT
         circle X,Y,R COLOR            box X1,Y1,X2,Y2 COLOR        line X1,Y1,X2,Y2 COLOR
         label X,Y COLOR : TEXT        polyline X,Y X,Y X,Y COLOR   arc X,Y,R,START,END COLOR
         fill X1,Y1,X2,Y2 COLOR        platter X1,Y1,X2,Y2 : TEXT   (a glass panel)

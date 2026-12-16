@@ -7,6 +7,12 @@ final class Log: @unchecked Sendable {
     case user, model, thinking, action, result, request, voice, safety, problem, info
   }
   struct Entry: Identifiable, Equatable {
+    private static let clock: DateFormatter = {
+      let clock = DateFormatter()
+      clock.locale = Locale(identifier: "en_US_POSIX")
+      clock.dateFormat = "HH:mm:ss.SSS"
+      return clock
+    }()
     var id: Int
     var time: Date
     var kind: Kind
@@ -14,7 +20,7 @@ final class Log: @unchecked Sendable {
     var request: Int
     var text: String
     var line: String {
-      "\(time.formatted(.iso8601.time(includingFractionalSeconds: true)))  #\(request)  \(kind.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0))  \(text.replacingOccurrences(of: "\n", with: "\n    "))"
+      "\(Self.clock.string(from: time))  #\(request)  \(kind.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0))  \(text.replacingOccurrences(of: "\n", with: "\n    "))"
     }
   }
   #if TESTING

@@ -33,6 +33,9 @@ import SwiftUI
     }
     model.registerShortcuts()
     model.launch()
+    #if DEVELOPMENT
+      DevelopmentHook.start(model)
+    #endif
   }
   func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
     model?.show()

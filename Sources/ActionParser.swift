@@ -175,7 +175,7 @@ enum ActionParser {
   // MARK: Pointer
 
   private static func move(_ rest: String) throws -> Action {
-    let (place, tail) = split(rest)
+    let (place, tail) = named(rest) ?? split(rest)
     let at = try spot(place)
     if tail.isEmpty { return .move(at, speed: nil) }
     guard let speed = number(tail), speed >= 1 else {
@@ -188,6 +188,12 @@ enum ActionParser {
     var button = verb == "rightclick" ? MouseButton.right : .left
     var count = verb == "doubleclick" ? 2 : verb == "tripleclick" ? 3 : 1
     var at: Spot?
+    var rest = rest
+    // The name can come first or after the button: click "Save", click right "notes.txt".
+    if let quote = rest.firstIndex(where: quotes.contains), let (name, tail) = named(String(rest[quote...])) {
+      at = try spot(name)
+      rest = rest[..<quote] + tail
+    }
     for word in rest.split(separator: " ").map({ $0.lowercased() }) {
       if let named = MouseButton(rawValue: word) {
         button = named
@@ -202,7 +208,19 @@ enum ActionParser {
     return .click(button, at: at, count: count)
   }
 
+  private static let quotes: Set<Character> = ["\"", "“", "”"]
+  /// Splits `"Save As…" double` into the quoted name, quotes included, and what follows it.
+  static func named(_ text: String) -> (String, String)? {
+    guard let first = text.first, quotes.contains(first), let end = text.dropFirst().lastIndex(where: quotes.contains) else { return nil }
+    return (String(text[...end]), text[text.index(after: end)...].trimmingCharacters(in: .whitespaces))
+  }
+
   static func spot(_ text: String) throws -> Spot {
+    if let (name, tail) = named(text) {
+      let name = name.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+      guard !name.isEmpty, tail.isEmpty else { throw Problem("Put only the control's name in quotes.") }
+      return Spot(x: 0, y: 0, name: name)
+    }
     let parts = text.trimmingCharacters(in: CharacterSet(charactersIn: " ()[]"))
       .split(separator: ",", omittingEmptySubsequences: false)
       .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -254,6 +272,12 @@ enum ActionParser {
         String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespaces))
       spec = String(rest[..<colon])
     }
+    // box "Save" red goes around the control, wherever it is.
+    var target: Spot?
+    if [.box, .circle, .label, .fill].contains(kind), let (name, tail) = named(spec.trimmingCharacters(in: .whitespaces)) {
+      target = try spot(name)
+      spec = tail
+    }
     var words = tokens(spec)
     var numbers: [Double] = []
     while let first = words.first, first.contains(","), !first.hasPrefix("#") {
@@ -301,6 +325,13 @@ enum ActionParser {
         guard let tint = Tint(word) else { throw Problem("\(kind.rawValue) doesn't understand “\(word)”.") }
         mark.color = tint
       }
+    }
+    if let target {
+      guard numbers.isEmpty, kind != .label || !mark.text.isEmpty else {
+        throw Problem("Give \(kind.rawValue) either a name in quotes or positions\(kind == .label ? ", then : TEXT" : "").")
+      }
+      mark.points = [target]
+      return .draw(mark, canvas: canvas)
     }
     func pair(_ i: Int) -> Spot { Spot(x: numbers[i], y: numbers[i + 1]) }
     switch kind {

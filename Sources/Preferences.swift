@@ -107,54 +107,37 @@ struct Preferences: Codable, Equatable {
   var connection: Connection? { connections.first { $0.id == selected } ?? connections.first }
   var limits: MemoryLimits { MemoryLimits(notesPerTask: notesPerTask, wordsPerNote: wordsPerNote, memoryWords: memoryWords) }
 
-  init() {}
-  /// Reads old settings field by field, so one added or changed setting never loses the rest.
-  init(from decoder: Decoder) throws {
-    self.init()
-    let saved = try decoder.container(keyedBy: CodingKeys.self)
-    func read<T: Decodable>(_ key: CodingKeys, _ path: WritableKeyPath<Preferences, T>) {
-      if let value = try? saved.decodeIfPresent(T.self, forKey: key) { self[keyPath: path] = value }
+  /// Reads saved settings one by one over the standard ones. A setting added in an update takes its
+  /// standard value, and one that can't be read never loses the rest.
+  static func read(_ data: Data) -> Preferences {
+    typealias Object = [String: Any]
+    func object(_ value: some Encodable) -> Object {
+      (try? JSONEncoder().encode(value)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? Object } ?? [:]
     }
-    read(.connections, \.connections)
-    read(.selected, \.selected)
-    read(.desktop, \.desktop)
-    read(.quiet, \.quiet)
-    read(.video, \.video)
-    read(.voice, \.voice)
-    read(.recording, \.recording)
-    read(.safety, \.safety)
-    read(.reviewer, \.reviewer)
-    read(.instructions, \.instructions)
-    read(.saveFolder, \.saveFolder)
-    read(.maxSteps, \.maxSteps)
-    read(.checksResult, \.checksResult)
-    read(.contextLimit, \.contextLimit)
-    read(.disabledTools, \.disabledTools)
-    read(.notesPerTask, \.notesPerTask)
-    read(.wordsPerNote, \.wordsPerNote)
-    read(.memoryWords, \.memoryWords)
-    read(.keepDays, \.keepDays)
-    read(.showShortcut, \.showShortcut)
-    read(.stopShortcut, \.stopShortcut)
-    read(.topOffset, \.topOffset)
-    read(.dock, \.dock)
-    read(.pointerStyle, \.pointerStyle)
-    read(.bloom, \.bloom)
-    read(.drawing, \.drawing)
-    read(.showsSteps, \.showsSteps)
-    read(.keepsFocusInApp, \.keepsFocusInApp)
-    read(.showsInDock, \.showsInDock)
-    read(.keepsWorkingWhenHidden, \.keepsWorkingWhenHidden)
-    read(.motion, \.motion)
-    read(.loadsModelAtLaunch, \.loadsModelAtLaunch)
-    read(.finishedSetup, \.finishedSetup)
+    func decode<T: Decodable>(_ type: T.Type, _ value: Object) -> T? {
+      (try? JSONSerialization.data(withJSONObject: value)).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+    var result = Preferences()
+    guard let saved = try? JSONSerialization.jsonObject(with: data) as? Object else { return result }
+    var good = object(result)
+    for (key, value) in saved where key != "connections" {
+      var next = good
+      if let group = value as? Object, let standard = good[key] as? Object {
+        next[key] = standard.merging(group) { $1 }
+      } else {
+        next[key] = value
+      }
+      if decode(Preferences.self, next) != nil { good = next }
+    }
+    result = decode(Preferences.self, good) ?? result
+    let blank = object(Connection(name: ""))
+    result.connections = (saved["connections"] as? [Object] ?? []).compactMap { decode(Connection.self, blank.merging($0) { $1 }) }
+    return result
   }
 
   private static let key = "preferences"
   static func load(_ defaults: UserDefaults = .standard) -> Preferences {
-    guard let data = defaults.data(forKey: key), let saved = try? JSONDecoder().decode(Preferences.self, from: data)
-    else { return Preferences() }
-    return saved
+    defaults.data(forKey: key).map(read) ?? Preferences()
   }
   func save(_ defaults: UserDefaults = .standard) {
     if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }

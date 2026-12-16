@@ -197,6 +197,10 @@ private struct PendingClickView: View {
       if item.model.board.isEmpty { item.close.orderOut(nil) } else { item.close.orderFrontRegardless() }
     }
   }
+  /// The windows the model should see in its pictures.
+  var drawingWindows: Set<CGWindowID> {
+    Set((overlays.values.map { $0.panel as NSWindow } + canvases.values.map(\.window)).map { CGWindowID($0.windowNumber) })
+  }
   func clearAll() {
     for item in overlays.values {
       item.model.board.clear()
