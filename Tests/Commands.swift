@@ -12,7 +12,11 @@ func testCommands() async throws {
   expectEqual(
     try parse("click right 10,20 double"), .click(.right, at: Spot(x: 10, y: 20), count: 2), "click words")
   expectEqual(try parse("tripleclick"), .click(.left, at: nil, count: 3), "click in place")
-  expectEqual(try parse("scroll -300"), .scroll(dy: -300, dx: 0), "scroll")
+  for line in ["scroll 300", "scroll down 300", "scroll 300 down", "scroll down 300 pixels"] { expectEqual(try parse(line), .scroll(dy: -300, dx: 0), line) }
+  expectEqual(try parse("scroll -300"), .scroll(dy: 300, dx: 0), "a negative number goes up")
+  expectEqual(try parse("scroll up"), .scroll(dy: 400, dx: 0), "without an amount")
+  expectEqual(try parse("scroll right 50"), .scroll(dy: 0, dx: -50), "sideways")
+  expectProblem("scroll to the end") { _ = try parse("scroll end") }
   expectEqual(try parse("confirm 800 5,6"), .confirm(milliseconds: 800, at: Spot(x: 5, y: 6)), "confirm")
   expectEqual(try parse("confirm cancel"), .cancelConfirm, "confirm cancel")
   expectEqual(try parse("drag"), .holdButton(.left), "drag alone holds the button")
@@ -21,6 +25,8 @@ func testCommands() async throws {
   for line in ["drag 1,2 30,40", "drag 1,2 to 30,40", "drag 1,2 -> 30,40"] { expectEqual(try parse(line), drag, line) }
   expectEqual(
     try parse("drag \"Dentist 10:00\" to \"Friday\""), .drag(Spot(x: 0, y: 0, name: "Dentist 10:00"), to: Spot(x: 0, y: 0, name: "Friday")), "drag by name")
+  expectEqual(
+    try parse("drag \"Volume\" slider 747,631 780,631"), .drag(Spot(x: 0, y: 0, name: "Volume"), to: Spot(x: 780, y: 631)), "a line copied from the list")
   expectProblem("drag to one place") { _ = try parse("drag 1,2") }
   expectProblem("relative confirm") { _ = try parse("confirm 800 +5,6") }
   expectProblem("angle range") { _ = try parse("angle 400") }

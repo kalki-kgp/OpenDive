@@ -207,7 +207,15 @@ import SwiftUI
         return "The macOS pointer can't be turned, so nothing changed."
       }
       pointer.turn(degrees)
-    case .scroll(let dy, let dx): try await desktop.scroll(dy: dy, dx: dx)
+    case .scroll(let dy, let dx):
+      // With the pointer somewhere else, another window would scroll, or nothing.
+      if let display, let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+        let window = WindowInfo.visible(own: true).first(where: { $0.process == front && $0.layer == 0 })?.frame.intersection(display.bounds),
+        !window.isEmpty, !window.contains(await desktop.pointer)
+      {
+        try await desktop.move(to: CGPoint(x: window.midX, y: window.midY))
+      }
+      try await desktop.scroll(dy: dy, dx: dx)
     case .click(let button, let spot, let count):
       let pointer = await desktop.pointer
       let target = try spot.map { try space.point($0, from: pointer) }
@@ -309,7 +317,9 @@ import SwiftUI
       if let found = try ControlReader.find(name, in: last) { return found }
       try await Task.sleep(for: .milliseconds(80))
     } while ContinuousClock.now < end
-    throw Problem("There is nothing called “\(name)” on screen. Use a name from CONTROLS, or a position.")
+    let more = last.filter { $0.kind == "scroll area" }.map(\.note)
+    let hint = more.contains { $0.contains("more below") } ? " There is more below, so it may be further down: scroll down 400." : more.isEmpty ? "" : " There is more above."
+    throw Problem("There is nothing called “\(name)” on screen.\(hint.isEmpty ? " Use a name from CONTROLS, or a position." : hint)")
   }
   /// Swaps names for positions, read from the app just before the step.
   private func located(_ action: Action, _ space: PictureSpace) async throws -> Action {

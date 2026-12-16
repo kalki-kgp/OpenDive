@@ -118,11 +118,22 @@ enum ActionParser {
       }
       return .angle(value)
     case "scroll":
-      let parts = rest.split(separator: ",").map { number(String($0)) }
-      guard (1...2).contains(parts.count), !parts.contains(nil) else {
-        throw Problem("Use scroll DY or scroll DY,DX in pixels. Negative DY scrolls down.")
+      // A plain number goes down the page, as on the web. macOS counts the other way round.
+      let parts = rest.lowercased().split { $0 == "," || $0 == " " }.map(String.init)
+      let directions = ["up", "down", "left", "right"]
+      let named = parts.first { directions.contains($0) }
+      let amounts = parts.filter { !directions.contains($0) && $0 != "px" && $0 != "pixels" }.map(number)
+      guard (named == nil ? 1...2 : 0...1).contains(amounts.count), !amounts.contains(nil) else {
+        throw Problem("Write it as scroll down 300, or up, left or right.")
       }
-      return .scroll(dy: parts[0]!, dx: parts.count == 2 ? parts[1]! : 0)
+      let first = amounts.first.flatMap { $0 } ?? 400
+      switch named {
+      case "up": return .scroll(dy: abs(first), dx: 0)
+      case "down": return .scroll(dy: -abs(first), dx: 0)
+      case "left": return .scroll(dy: 0, dx: abs(first))
+      case "right": return .scroll(dy: 0, dx: -abs(first))
+      default: return .scroll(dy: -first, dx: amounts.count == 2 ? -amounts[1]! : 0)
+      }
     case "click", "doubleclick", "tripleclick", "rightclick":
       return try click(verb, rest)
     case "confirm":
@@ -136,12 +147,18 @@ enum ActionParser {
       return .confirm(milliseconds: ms, at: at)
     case "drag":
       if let button = MouseButton(rawValue: rest.isEmpty ? "left" : rest.lowercased()) { return .holdButton(button) }
-      // Two places, with or without "to" between them.
-      let (from, tail) = startingName(rest) ?? split(rest)
-      let words = split(tail)
-      let to = ["to", "->", "→"].contains(words.0.lowercased()) ? words.1 : tail
-      guard !to.isEmpty, let start = try? spot(from), let end = try? spot(to) else { throw Problem("Write it as drag X,Y X,Y or drag \"NAME\" X,Y.") }
-      return .drag(start, to: end)
+      // Two places. Words between them, such as "to" or "slider", don't matter.
+      var places: [Spot] = []
+      var left = rest
+      while !left.isEmpty {
+        let (word, tail) = startingName(left) ?? split(left)
+        if let place = try? spot(word) { places.append(place) }
+        left = tail
+      }
+      // Small models copy the whole line from the list, so the name's own position follows it.
+      if places.count == 3, places[0].name != nil { places.remove(at: 1) }
+      guard places.count == 2 else { throw Problem("Write it as drag X,Y X,Y or drag \"NAME\" X,Y.") }
+      return .drag(places[0], to: places[1])
     case "release":
       guard rest.isEmpty else { throw Problem("release takes nothing after it. It lets go of everything.") }
       return .release

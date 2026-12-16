@@ -3,6 +3,8 @@ import ApplicationServices
 
 /// A button, field or menu item on screen, as the app itself reports it.
 struct Control: Equatable, Sendable {
+  /// What the two ends of a slider stand for.
+  var range: [String]?
   var kind: String
   var name: String
   var frame: CGRect
@@ -114,7 +116,9 @@ enum ControlReader {
       if control.kind == "slider" {
         let wide = control.frame.width >= control.frame.height
         let (low, high) = (space.spot(CGPoint(x: control.frame.minX, y: control.frame.maxY)), space.spot(CGPoint(x: control.frame.maxX, y: control.frame.minY)))
-        notes.append(wide ? "runs from x \(Int(low.x.rounded())) to \(Int(high.x.rounded()))" : "runs from y \(Int(low.y.rounded())) to \(Int(high.y.rounded()))")
+        let ends = control.range ?? ["lowest", "highest"]
+        notes.append(
+          wide ? "\(ends[0]) is at x \(Int(low.x.rounded())), \(ends[1]) at x \(Int(high.x.rounded()))" : "\(ends[0]) is at y \(Int(low.y.rounded())), \(ends[1]) at y \(Int(high.y.rounded()))")
       }
       let note = notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))"
       return "\(control.name.isEmpty ? "" : "\"\(control.name)\" ")\(control.kind) \(Int(spot.x.rounded())),\(Int(spot.y.rounded()))\(note)"
@@ -138,6 +142,7 @@ enum ControlReader {
     var words = ""
     /// What a pop-up, slider or stepper is set to.
     var setting = ""
+    var range: (Double, Double)?
     var selected: Bool { role == kAXMenuBarItemRole && ControlReader.flag(element, kAXSelectedAttribute) }
 
     func control(clip: CGRect, kind: String? = nil) -> Control? {
@@ -159,6 +164,7 @@ enum ControlReader {
       if focused, isField { notes.append("typing goes here") }
       if !enabled { notes.append("disabled") }
       return Control(
+        range: range.map { [ControlReader.short($0.0), ControlReader.short($0.1)] },
         kind: subrole == kAXSecureTextFieldSubrole ? "password field" : kind,
         name: String(name.replacingOccurrences(of: "\n", with: " ").prefix(60)), frame: frame, note: notes.joined(separator: ", "))
     }
@@ -202,7 +208,10 @@ enum ControlReader {
     item.number = (values[9] as? NSNumber)?.doubleValue
     switch item.role {
     case kAXPopUpButtonRole: item.setting = words(9)
-    case kAXSliderRole, kAXIncrementorRole: item.setting = item.number.map { $0.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) } ?? words(9)
+    case kAXSliderRole:
+      item.setting = item.number.map(short) ?? words(9)
+      item.range = number(element, kAXMinValueAttribute).flatMap { low in number(element, kAXMaxValueAttribute).map { (low, $0) } }
+    case kAXIncrementorRole: item.setting = item.number.map(short) ?? words(9)
     default: break
     }
     if item.role == kAXStaticTextRole { item.words = words(9) }
@@ -232,6 +241,12 @@ enum ControlReader {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(owner, kAXChildrenAttribute as CFString, &value)
     return value as? [AXUIElement] ?? []
+  }
+  private static func short(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) }
+  private static func number(_ owner: AXUIElement, _ name: String) -> Double? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(owner, name as CFString, &value)
+    return (value as? NSNumber)?.doubleValue
   }
   private static func flag(_ owner: AXUIElement, _ name: String) -> Bool {
     var value: CFTypeRef?

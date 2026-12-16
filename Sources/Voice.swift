@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 import Speech
 
 /// Puts phrases together into one request and decides when the speaker has finished.
@@ -66,6 +67,7 @@ struct SpeechRequest: Equatable {
   private var input: AsyncStream<AnalyzerInput>.Continuation?
   private var reading: Task<Void, Never>?
   private var ending: Task<Void, Never>?
+  private var settling: Task<Void, Never>?
   private var request = SpeechRequest()
   private var generation = 0
   private let speaker = AVSpeechSynthesizer()
@@ -145,7 +147,12 @@ struct SpeechRequest: Equatable {
       try? node.setVoiceProcessingEnabled(true)
       node.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
     }
-    let format = node.outputFormat(forBus: 0)
+    #if DEVELOPMENT
+      let recorded = try testSound.map { try AVAudioFile(forReading: $0) }
+      let format = recorded?.processingFormat ?? node.outputFormat(forBus: 0)
+    #else
+      let format = node.outputFormat(forBus: 0)
+    #endif
     guard format.sampleRate > 0, format.channelCount > 0 else { throw Problem("No microphone is connected.") }
     // Voice processing can add channels. Only the first holds the cleaned-up voice.
     guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
@@ -156,12 +163,24 @@ struct SpeechRequest: Equatable {
     self.input = input
     let analyzer = SpeechAnalyzer(modules: [transcriber])
     self.analyzer = analyzer
+    // Names it would otherwise mishear.
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = ["OpenDive", "app", "window"] + NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+    try? await analyzer.setContext(context)
     try await analyzer.start(inputSequence: stream)
     guard mine == generation else { throw CancellationError() }
     let feed = MicrophoneFeed(converter: converter, mono: mono, wanted: wanted, meter: meter, out: input)
-    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.take(buffer) }
-    engine.prepare()
-    try engine.start()
+    #if DEVELOPMENT
+      if let recorded { Self.play(recorded, into: feed) } else {
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.take(buffer) }
+        engine.prepare()
+        try engine.start()
+      }
+    #else
+      node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.take(buffer) }
+      engine.prepare()
+      try engine.start()
+    #endif
     Log.shared.add(.voice, "Listening")
 
     reading = Task { [weak self] in
@@ -188,19 +207,49 @@ struct SpeechRequest: Equatable {
     }
     // Plugging in headphones changes the input format, so start again with the new one.
     changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self, self.generation == mine, self.isOn else { return }
-        let muted = self.state == .muted
-        self.generation += 1
-        self.stopInput()
-        self.state = .off
-        Task {
-          await self.start()
-          if muted { self.setMuted(true) }
+      MainActor.assumeIsolated { self?.inputChanged(mine, format) }
+    }
+  }
+
+  /// The engine also reports a change when nothing that matters has changed, sometimes several times in a row.
+  private func inputChanged(_ mine: Int, _ format: AVAudioFormat) {
+    settling?.cancel()
+    settling = Task {
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled, generation == mine, isOn else { return }
+      #if DEVELOPMENT
+        if testSound != nil { return }
+      #endif
+      if engine.isRunning, engine.inputNode.outputFormat(forBus: 0) == format { return }
+      let muted = state == .muted
+      generation += 1
+      stopInput()
+      state = .off
+      await start()
+      if muted { setMuted(true) }
+    }
+  }
+
+  #if DEVELOPMENT
+    /// A sound file to hear in place of the microphone, at the speed it was spoken, then silence.
+    var testSound: URL?
+    private static func play(_ file: AVAudioFile, into feed: MicrophoneFeed) {
+      let size: AVAudioFrameCount = 1024
+      Task.detached {
+        let began = ContinuousClock.now
+        for n in 0..<Int(40 * file.processingFormat.sampleRate) / Int(size) {
+          guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size) else { return }
+          if file.framePosition < file.length { try? file.read(into: buffer, frameCount: size) }
+          if buffer.frameLength == 0 {
+            buffer.frameLength = size
+            for channel in 0..<Int(buffer.format.channelCount) { buffer.floatChannelData?[channel].update(repeating: 0, count: Int(size)) }
+          }
+          feed.take(buffer)
+          try? await Task.sleep(until: began + .seconds(Double((n + 1) * Int(size)) / file.processingFormat.sampleRate), clock: .continuous)
         }
       }
     }
-  }
+  #endif
 
   private func heard(_ text: String, _ final: Bool) {
     guard state == .listening else { return }

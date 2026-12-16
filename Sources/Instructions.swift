@@ -40,7 +40,7 @@ enum Instructions {
       click "NAME"         also: click right "NAME"   click "NAME" double
       click X,Y            the same at a position: click right X,Y   click X,Y double   click X,Y triple
       move "NAME"          or move X,Y. Point at something, or open a hover menu
-      scroll DY            pixels. Negative goes down the page. Move over the area first. CONTROLS says where there is more to see
+      scroll down 400      or up, left, right, in pixels. Point at the area first if there are several. CONTROLS says where there is more to see
       drag X,Y X,Y         from one place to another. Names work too: drag "NAME" X,Y
       drag                 only holds the button. Then move as often as you like, then release
       release              let go of every button and key

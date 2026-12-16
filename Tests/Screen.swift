@@ -119,7 +119,7 @@ func testScreen() async throws {
   let filled = ControlReader.label([box("field", 120, 98), box("pop-up", 120, 138), box("text area", 300, 200), box("button", 120, 98), box("field", 120, 98, name: "Own name")], with: words)
   expectEqual(filled.map(\.name), ["Place", "Amount", "Notes", "", "Own name"], "names from the words beside or above")
   let slider = ControlReader.text([box("slider", 200, 100, 400, name: "Volume")], PictureSpace(display: CGRect(x: 0, y: 0, width: 1000, height: 1000), picture: CGSize(width: 1000, height: 1000), coordinates: .thousand))
-  expectEqual(slider, "\"Volume\" slider 400,110 (runs from x 200 to 600)", "a slider says where its ends are")
+  expectEqual(slider, "\"Volume\" slider 400,110 (lowest is at x 200, highest at x 600)", "a slider says where its ends are")
   // A field without a name
   let area = Control(kind: "text area", name: "", frame: CGRect(x: 0, y: 0, width: 50, height: 50))
   expectEqual(try ControlReader.find("text area", in: [area]), area, "the only text area")

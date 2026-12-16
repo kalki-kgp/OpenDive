@@ -168,7 +168,7 @@ struct Look {
     var tried: [(picture: [UInt8], steps: [String])] = []
     var stuck = 0
     var checking = false
-    var reminded = false
+    var reminders = 0
     var lastSignature: [UInt8] = []
 
     for step in 1...max(1, preferences.maxSteps) {
@@ -195,8 +195,13 @@ struct Look {
         checking = true
       } else if !reply.touched, !reply.wantsAnswer, reply.problems == 0 {
         // Only words. That's the answer, unless the model says what it will do next and then stops.
-        guard !reminded, reply.announced || !tried.isEmpty, !reply.text.contains("?") else { return try complete(nil) }
-        reminded = true
+        guard reply.announced || !tried.isEmpty, !reply.text.contains("?") else { return try complete(nil) }
+        guard reminders < 2 else {
+          // Never call that done.
+          if answer.isEmpty { throw Problem("\(connection.name) said what it would do, but did nothing more. Ask again, or choose another model.") }
+          return try complete(nil)
+        }
+        reminders += 1
         answer = ""
         results = ["You described a step but did not do it. Carry on with commands now, or finish with done if the picture shows the result."]
       }
@@ -219,7 +224,7 @@ struct Look {
 
   static func report(_ results: [String], checking: Bool, stuck: Int, circles: Int = 0, left: Int) -> String {
     var lines = ["RESULTS"] + (results.isEmpty ? ["(no commands were read)"] : results)
-    if checking { lines.append("Check the new picture. If the request is finished, reply with done. If not, carry on.") }
+    if checking { lines.append("Check the new picture, and in CONTROLS what each thing is set to now. If the request is finished, reply with done. If not, carry on.") }
     if stuck >= 2 { lines.append("The screen is not changing. Try a different way, or ask the person with say.") }
     if circles > 0 {
       lines.append("You have now done exactly these steps from this same screen \(circles + 1) times, and it did not finish the job. Something in them is wrong or missing. Read the screen and do it differently.")
@@ -234,7 +239,6 @@ struct Look {
       if let taskID { try store.stop(taskID, .success) }
       taskID = nil
     }
-    if answer.isEmpty, words == nil { speak("Done.") }
   }
   private func check(_ mine: Int) throws {
     try Task.checkCancellation()
@@ -259,6 +263,8 @@ struct Look {
     /// It said what it is about to do.
     var announced = false
     var problems = 0
+    /// Lines that were plain sentences and not commands.
+    var prose = 0
     var acted: Double?
     /// An app was opened, so positions in this picture no longer mean anything.
     var isOutOfDate = false
@@ -319,7 +325,7 @@ struct Look {
           reply.results.append("not understood: \(problem.text)")
           Log.shared.add(.problem, problem.text)
           // The steps after a command that could not be read would start from the wrong place.
-          if !problem.isProse { skipping = true }
+          if problem.isProse { reply.prose += 1 } else { skipping = true }
         case .success(let action): skipping = try await run(action, look, &reply, mine)
         }
       }
@@ -366,7 +372,7 @@ struct Look {
       throw Problem("\(connection.name) sent an empty reply.")
     }
     // A model that answers in plain sentences is talking to the person.
-    if reply.steps.isEmpty, reply.problems > 0, !reply.touched, reply.results.count == reply.problems, reply.text.contains(" ") {
+    if reply.steps.isEmpty, reply.problems > 0, !reply.touched, reply.results.count == reply.prose, reply.text.contains(" ") {
       let words = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
       if !words.hasPrefix("{"), !words.hasPrefix("["), reply.problems <= 3 {
         speak(words)
@@ -503,7 +509,9 @@ struct Look {
     case .angle(let degrees): return "angle \(Int(degrees))"
     case .click(let button, let spot, let count):
       return ["click", button == .left ? "" : button.rawValue, spot.map(at) ?? "", count > 1 ? "x\(count)" : ""].filter { !$0.isEmpty }.joined(separator: " ")
-    case .scroll(let dy, let dx): return dx == 0 ? "scroll \(Int(dy))" : "scroll \(Int(dy)),\(Int(dx))"
+    case .scroll(let dy, let dx):
+      let down = dy == 0 ? "" : dy < 0 ? " down \(Int(-dy))" : " up \(Int(dy))"
+      return "scroll" + down + (dx == 0 ? "" : dx < 0 ? " right \(Int(-dx))" : " left \(Int(dx))")
     case .holdButton(let button): return "drag \(button.rawValue)"
     case .drag(let start, let end): return "drag \(at(start)) to \(at(end))"
     case .confirm(let ms, let spot): return "confirm \(Int(ms)) \(at(spot))"

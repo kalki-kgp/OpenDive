@@ -33,6 +33,10 @@
       case "new": app.session.newConversation()
       case "settings": app.windows.showSettings(app, page: SettingsPage(rawValue: rest))
       case "log": app.windows.showLog(app)
+      case "hear":
+        app.voice.testSound = rest.isEmpty ? nil : URL(filePath: rest)
+        if app.voice.isOn { app.toggleVoice() }
+        if !rest.isEmpty { app.toggleVoice() }
       case "practice":
         app.windows.showPractice(app)
         if let area = NSScreen.screens.first?.visibleFrame { app.windows.practice?.setFrameTopLeftPoint(CGPoint(x: area.midX, y: area.maxY - 20)) }
