@@ -22,7 +22,8 @@ func expectProblem(_ what: String, line: Int = #line, _ body: () throws -> Void)
 }
 
 let suites: [(String, () async throws -> Void)] = [
-  ("commands", testCommands)
+  ("commands", testCommands),
+  ("work", testWork),
 ]
 
 let wanted = Set(CommandLine.arguments.dropFirst())
