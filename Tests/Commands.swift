@@ -1,0 +1,90 @@
+import Foundation
+
+func testCommands() async throws {
+  func parse(_ line: String) throws -> Action { try ActionParser.parse(line) }
+
+  // Pointer
+  expectEqual(try parse("move 500,300"), .move(Spot(x: 500, y: 300), speed: nil), "move")
+  expectEqual(
+    try parse("move +10,-20 900"),
+    .move(Spot(x: 10, y: -20, relativeX: true, relativeY: true), speed: 900), "relative move")
+  expectEqual(try parse("click 10,20"), .click(.left, at: Spot(x: 10, y: 20), count: 1), "click")
+  expectEqual(
+    try parse("click right 10,20 double"), .click(.right, at: Spot(x: 10, y: 20), count: 2), "click words")
+  expectEqual(try parse("tripleclick"), .click(.left, at: nil, count: 3), "click in place")
+  expectEqual(try parse("scroll -300"), .scroll(dy: -300, dx: 0), "scroll")
+  expectEqual(try parse("confirm 800 5,6"), .confirm(milliseconds: 800, at: Spot(x: 5, y: 6)), "confirm")
+  expectEqual(try parse("confirm cancel"), .cancelConfirm, "confirm cancel")
+  expectProblem("relative confirm") { _ = try parse("confirm 800 +5,6") }
+  expectProblem("angle range") { _ = try parse("angle 400") }
+  expectProblem("not a number") { _ = try parse("move nan,3") }
+  expectProblem("release takes nothing") { _ = try parse("release shift") }
+
+  // Keyboard
+  expectEqual(try parse("press Cmd+Shift+S"), .press(Chord(modifiers: [.cmd, .shift], key: "s")), "chord")
+  expectEqual(try parse("press cmd++"), .press(Chord(modifiers: [.cmd], key: "+")), "plus key")
+  expectEqual(try parse("press esc"), .press(Chord(key: "escape")), "key alias")
+  expectEqual(try parse("hold shift"), .hold(Chord(modifiers: [.shift])), "hold modifier")
+  expectEqual(try parse("text a: b\\nc"), .text("a: b\nc"), "text keeps punctuation")
+  expectEqual(try parse("hotkey mission_control"), .hotkey(.missionControl), "system shortcut")
+  expectProblem("two keys") { _ = try parse("press a+b") }
+  expectProblem("unknown key") { _ = try parse("press banana") }
+  expect(Set(SystemHotkey.allCases.map(\.number)).count == SystemHotkey.allCases.count, "unique hot key numbers")
+
+  // Drawing
+  if case .draw(let mark, let canvas) = try parse("box 1,2,30,40 red width 3 id save on plan") {
+    expectEqual(mark.points, [Spot(x: 1, y: 2), Spot(x: 30, y: 40)], "box corners")
+    expectEqual(mark.color, Tint("red"), "box colour")
+    expectEqual(mark.width, 3, "box width")
+    expectEqual(mark.id, "save", "box id")
+    expectEqual(canvas, "plan", "box canvas")
+  } else { expect(false, "box") }
+  if case .draw(let mark, _) = try parse("label 5,6 white style title2 font \"Avenir Next\" bold : Save: here") {
+    expectEqual(mark.text, "Save: here", "label text keeps its colon")
+    expectEqual(mark.font, "Avenir Next", "quoted font")
+    expect(mark.emphasized && mark.style == .title2, "label style")
+  } else { expect(false, "label") }
+  for line in ["fill 0,0,5,5 #11223344", "rect 0,0,5,5", "line 0,0,5,5", "circle 5,5,3", "arc 5,5,3,0,90",
+    "polyline 0,0 5,5 9,0", "platter 0,0,50,50 tint blue radius 8"]
+  { _ = try parse(line) }
+  expectEqual(Tint("#11223344")?.alpha, Double(0x44) / 255, "colour alpha")
+  expectProblem("backwards box") { _ = try parse("box 30,40,1,2") }
+  expectProblem("unknown colour") { _ = try parse("circle 5,5,3 blurple") }
+  expectEqual(
+    try parse("pen down red 4 @300 1,1 2,2"),
+    .ink(.stroke(.pen, [Spot(x: 1, y: 1), Spot(x: 2, y: 2)], color: Tint("red"), size: 4, speed: 300, lift: false)), "pen")
+  expectEqual(try parse("pen3 up"), .ink(.lift(.pen3)), "lift one pen")
+  expectEqual(try parse("selection paste 4,5"), .ink(.paste(Spot(x: 4, y: 5))), "paste ink")
+  expectEqual(try parse("bg off"), .ink(.background(nil)), "ink background")
+  expectEqual(try parse("canvas open plan \"My plan\""), .canvas(.open("plan", title: "My plan")), "canvas")
+
+  // Work
+  expectEqual(try parse("task stop 3 paused"), .task(.stop(3, .paused)), "pause a task")
+  expectEqual(try parse("task list queued"), .task(.list(.queued, text: nil)), "list tasks")
+  expectEqual(try parse("files read notes.md 10 5"), .files(.read("notes.md", offset: 9, limit: 5)), "read lines")
+  expectEqual(try parse("files search task1 -- red car"), .files(.search("task1", "red car")), "search files")
+  expectEqual(
+    try parse("history items role=user limit=5 -- invoice"),
+    .history(.items(HistoryQuery(role: "user", text: "invoice", limit: 5))), "history")
+  expectEqual(try parse("done Saved."), .done("Saved."), "done")
+  expectProblem("prose") { _ = try parse("I will now click the button") }
+
+  // Streaming
+  var reader = ActionReader()
+  expect(reader.feed("status Sav").isEmpty, "no action from half a line")
+  expectEqual(reader.feed("ing\nclick 1,2\nte").count, 2, "lines run as they arrive")
+  expectEqual(reader.feed("xt hi").count, 0, "last line waits")
+  let last = reader.finish()
+  expect(last.count == 1 && (try? last[0].get()) == .text("hi"), "last line runs at the end")
+
+  var block = ActionReader()
+  let written = block.feed("files write notes.md\nline 1\nclick 1,2\nEND\nclick 3,4\n")
+  expectEqual(written.count, 2, "block is one action")
+  expectEqual(try written[0].get(), .files(.write("notes.md", "line 1\nclick 1,2")), "block text is not run")
+  var open = ActionReader()
+  _ = open.feed("files write notes.md\nline 1\n")
+  expect(open.finish().contains { if case .failure = $0 { true } else { false } }, "unfinished block is reported")
+
+  var fenced = ActionReader()
+  expectEqual(fenced.feed("```\n1. click 5,5\n- press return\n```\n").count, 2, "fences and bullets are ignored")
+}
