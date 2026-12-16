@@ -1,0 +1,6 @@
+OpenDive.app/
+dist/
+.build/
+logs/
+.DS_Store
+*.xcuserstate
