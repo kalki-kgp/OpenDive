@@ -58,6 +58,8 @@ struct SettingsView: View {
         }
       }
       .formStyle(.grouped).navigationTitle(page.title)
+      // Every page starts at its top.
+      .id(page)
     }
   }
 

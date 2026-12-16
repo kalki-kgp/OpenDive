@@ -399,12 +399,14 @@ import SwiftUI
       open[id]
       ?? {
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        if resizes { style.insert(.resizable) }
+        // With the content under the title bar, SwiftUI leaves room for it once. Otherwise it does so twice.
+        if resizes { style.formUnion([.resizable, .fullSizeContentView]) }
         let window = NSWindow(
           contentRect: CGRect(origin: .zero, size: size), styleMask: style,
           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = title
+        window.toolbarStyle = .unified
         window.delegate = self
         let host = NSHostingController(rootView: AnyView(content()))
         host.sizingOptions = []
