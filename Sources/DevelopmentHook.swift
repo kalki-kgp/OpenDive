@@ -39,7 +39,7 @@
         if !rest.isEmpty { app.toggleVoice() }
       case "practice":
         app.windows.showPractice(app)
-        if let area = NSScreen.screens.first?.visibleFrame { app.windows.practice?.setFrameTopLeftPoint(CGPoint(x: area.midX, y: area.maxY - 20)) }
+        if let area = NSScreen.screens.first?.visibleFrame { app.windows.practice?.setFrameTopLeftPoint(CGPoint(x: area.midX - 260, y: area.maxY - 70)) }
       case "seen":
         // Saves the picture the model would get now, to check what is left out of it.
         Task {

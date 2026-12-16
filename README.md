@@ -28,7 +28,14 @@ Press Control-Space, type or say what you want, and watch it work. Press Escape 
 | A model on this Mac | [oMLX](https://github.com/jundot/omlx) and a model that can read pictures. Load and unload it from the menu. |
 | Codex | The Codex command line, signed in. |
 
-The model has to accept pictures. In my tests a fast hosted model finished short jobs in 4 to 9 seconds. A 35B model squeezed to 2.5 bits ran on a 32 GB Mac at 3 to 5 seconds per reply, but it often chose the wrong steps.
+The model has to accept pictures. I ran the four jobs in the practice window with two models on a 32 GB Mac:
+
+| Model | Finished | Time for each job |
+|---|---|---|
+| DeepSeek V4.1 Flash, hosted | 4 of 4 | 2.5 to 10 seconds |
+| Qwen4 35B at 2.5 bits, on the Mac | 3 of 4 | 19 to 28 seconds |
+
+The small local model also gets harder jobs wrong. Asked for 15% of 360, it pressed the buttons for a different sum.
 
 ## What leaves your Mac
 
