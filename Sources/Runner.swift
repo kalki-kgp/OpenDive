@@ -30,6 +30,8 @@ import SwiftUI
   private var splitting: Task<Void, Never>?
   private var recordingNow: RecordingSettings?
   private var skipPause = false
+  /// The app that a click brought forward since the last picture.
+  private var switchedTo: String?
   private var pointerStart: (at: CGPoint, time: Double)?
   private var awake: NSObjectProtocol?
   private let statusItems = StatusItems()
@@ -121,6 +123,7 @@ import SwiftUI
       }
     }
     guard let newest else { throw Problem("No picture of the screen arrived. Try again.") }
+    switchedTo = nil
     let frames = feed.story(count: max(1, wanted.frames), window: 4)
     var look = Look(
       frames: frames.isEmpty ? [newest] : frames,
@@ -171,6 +174,11 @@ import SwiftUI
   // MARK: Acting
 
   func perform(_ asked: Action, in look: Look) async throws -> String {
+    if case .open = asked { switchedTo = nil }
+    // Steps planned for one app must never land in another.
+    if asked.touchesMac, let switchedTo {
+      throw Problem("Your last click landed on \(switchedTo) and brought it to the front. Look at the new picture before going on.")
+    }
     try await makeRoom(for: asked)
     let action = try await located(asked, look.space)
     if action.touchesMac {
@@ -195,6 +203,7 @@ import SwiftUI
     case .click(let button, let spot, let count):
       let pointer = await desktop.pointer
       let target = try spot.map { try space.point($0, from: pointer) }
+      noteSwitch(at: target ?? pointer)
       try await through(target ?? pointer) {
         if let target { try await self.desktop.move(to: target) }
         self.pointer.clicked()
@@ -204,6 +213,7 @@ import SwiftUI
     case .confirm(let milliseconds, let spot):
       let target = try space.point(spot, from: .zero)
       try await countdown(target, milliseconds)
+      noteSwitch(at: target)
       try await through(target) {
         self.pointer.clicked()
         try await self.desktop.click(.left, at: target, count: 1)
@@ -248,6 +258,12 @@ import SwiftUI
     }
     return ""
   }
+  private func noteSwitch(at point: CGPoint) {
+    // The menu bar belongs to whichever app is in front.
+    guard let display, point.y > display.bounds.minY + 40, let front = NSWorkspace.shared.frontmostApplication else { return }
+    switchedTo = WindowInfo.switches(at: point, front: front.processIdentifier, windows: WindowInfo.visible())
+  }
+
   // MARK: Finding controls by name
 
   private func controls() async -> [Control] {

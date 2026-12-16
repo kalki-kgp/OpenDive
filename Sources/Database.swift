@@ -27,6 +27,8 @@ final class Database {
       sqlite3_close(handle)
       throw Problem("Could not open the saved tasks: \(message)")
     }
+    // It holds everything asked and done, so it's only for this user. SQLite gives its side files the same access.
+    if path != ":memory:" { chmod(path, 0o600) }
     sqlite3_busy_timeout(handle, 2000)
     try run("PRAGMA journal_mode=WAL")
     try run("PRAGMA foreign_keys=ON")

@@ -559,14 +559,19 @@ private struct MacsPage: View {
             Image(systemName: app.preferences.remote == mac.id ? "largecircle.fill.circle" : "circle")
           }.buttonStyle(.plain).accessibilityLabel("Work on \(mac.name)")
           Text(mac.name)
-          Text(finder.names.contains(mac.name) ? "Available" : "Not found").foregroundStyle(.secondary)
+          if finder.isSearching { Text(finder.names.contains(mac.name) ? "Available" : "Not found").foregroundStyle(.secondary) }
           Spacer()
           Button("Remove") { app.unpair(mac) }
         }
       }
-      Picker("Add", selection: $name) {
-        Text(finder.names.isEmpty ? "No other Macs found" : "Choose a Mac").tag("")
-        ForEach(finder.names.filter { $0 != RemoteHost.name }, id: \.self) { Text($0).tag($0) }
+      // macOS asks for permission on the first search, so it only happens on request.
+      if !finder.isSearching {
+        Button("Look for Macs") { finder.start() }
+      } else {
+        Picker("Add", selection: $name) {
+          Text(finder.names.isEmpty ? "No other Macs found" : "Choose a Mac").tag("")
+          ForEach(finder.names.filter { $0 != RemoteHost.name }, id: \.self) { Text($0).tag($0) }
+        }
       }
       if !name.isEmpty {
         TextField("Pairing code shown on \(name)", text: $code).monospaced()
@@ -579,7 +584,7 @@ private struct MacsPage: View {
       }
       if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
     }
-    .onAppear { finder.start() }.onDisappear { finder.stop() }
+    .onDisappear { finder.stop() }
   }
 }
 

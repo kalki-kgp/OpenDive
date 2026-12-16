@@ -230,18 +230,9 @@ private struct PendingClickView: View {
   }
 
   /// Other apps' ordinary windows, front to back.
-  private static func windowsInOrder() -> [(id: UInt32, frame: CGRect)] {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
-    return list.compactMap { window in
-      guard window[kCGWindowLayer] as? Int == 0, (window[kCGWindowOwnerPID] as? pid_t) != ProcessInfo.processInfo.processIdentifier,
-        (window[kCGWindowAlpha] as? Double ?? 1) > 0.05, let id = window[kCGWindowNumber] as? UInt32,
-        let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds)
-      else { return nil }
-      return (id, frame)
-    }
-  }
+  private static func windowsInOrder() -> [WindowInfo] { WindowInfo.visible().filter { $0.layer == 0 } }
   /// Moves drawings along with the windows they're on, and hides them with it.
-  private func follow(_ windows: [(id: UInt32, frame: CGRect)]) {
+  private func follow(_ windows: [WindowInfo]) {
     var seen: [UInt32: CGRect] = [:]
     for (display, item) in overlays {
       let bounds = CGDisplayBounds(display)

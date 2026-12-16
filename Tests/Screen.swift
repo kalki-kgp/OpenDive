@@ -68,6 +68,20 @@ func testScreen() async throws {
   board.clear()
   expect(board.isEmpty, "clear")
 
+  // A click on another app's window brings that app forward
+  let (front, behind) = (CGRect(x: 100, y: 100, width: 200, height: 300), CGRect(x: 0, y: 0, width: 800, height: 600))
+  let order = [
+    WindowInfo(id: 1, process: 9, app: "Window Server", layer: 9999, frame: CGRect(x: 310, y: 210, width: 20, height: 20)),
+    WindowInfo(id: 2, process: 8, app: "Dock", layer: 20, frame: CGRect(x: 0, y: 0, width: 1470, height: 956)),
+    WindowInfo(id: 3, process: 1, app: "Calculator", layer: 101, frame: CGRect(x: 300, y: 400, width: 90, height: 90)),
+    WindowInfo(id: 4, process: 1, app: "Calculator", layer: 0, frame: front),
+    WindowInfo(id: 5, process: 2, app: "System Settings", layer: 0, frame: behind),
+  ]
+  expectEqual(WindowInfo.switches(at: CGPoint(x: 150, y: 150), front: 1, windows: order), nil, "inside the front app")
+  expectEqual(WindowInfo.switches(at: CGPoint(x: 315, y: 215), front: 1, windows: order), "System Settings", "just beside it, under the pointer")
+  expectEqual(WindowInfo.switches(at: CGPoint(x: 320, y: 420), front: 1, windows: order), nil, "its own menu, over the other app")
+  expectEqual(WindowInfo.switches(at: CGPoint(x: 900, y: 700), front: 1, windows: order), nil, "no window at all")
+
   // Drawings stay with the window they were made on
   try draw("box 100,100,200,200 red id a")
   try draw("box 500,500,600,600 red id b")

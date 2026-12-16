@@ -386,6 +386,7 @@ private final class Once: @unchecked Sendable {
 /// Macs on this network that allow OpenDive to use them.
 @MainActor final class RemoteFinder: ObservableObject {
   @Published private(set) var names: [String] = []
+  @Published private(set) var isSearching = false
   private var browser: NWBrowser?
   func start() {
     guard browser == nil else { return }
@@ -396,9 +397,11 @@ private final class Once: @unchecked Sendable {
     }
     browser.start(queue: .main)
     self.browser = browser
+    isSearching = true
   }
   func stop() {
     browser?.cancel()
     browser = nil
+    isSearching = false
   }
 }
