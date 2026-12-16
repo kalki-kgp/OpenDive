@@ -37,6 +37,12 @@ struct WindowInfo: Equatable {
     }
   }
 
+  /// The menus that are open, in any app including this one.
+  static func openMenus() -> Set<UInt32> {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[CFString: Any]] ?? []
+    return Set(list.filter { $0[kCGWindowLayer] as? Int == NSWindow.Level.popUpMenu.rawValue }.compactMap { $0[kCGWindowNumber] as? UInt32 })
+  }
+
   /// The app a click at this point would bring forward, or nil when the app in front stays there.
   static func switches(at point: CGPoint, front: pid_t, windows: [WindowInfo]) -> String? {
     // These two have windows as large as the screen, or under the pointer, that clicks go through.

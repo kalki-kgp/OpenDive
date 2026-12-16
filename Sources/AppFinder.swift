@@ -51,6 +51,12 @@ enum AppFinder {
     return (kept.isEmpty ? words : kept).joined()
   }
 
+  /// An app named by these words alone. Many apps are called by an ordinary word, which a model takes as just that.
+  static func named(_ words: String, in apps: [Found] = installed()) -> Found? {
+    let wanted = words.trimmingCharacters(in: CharacterSet(charactersIn: " .!,\n")).lowercased()
+    return apps.first { $0.name.lowercased() == wanted }
+  }
+
   /// Opens the app, or brings it forward, and waits until it is in front.
   @MainActor static func open(_ spoken: String) async throws -> String {
     var apps = installed()

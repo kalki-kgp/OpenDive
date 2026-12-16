@@ -91,7 +91,26 @@ enum ControlReader {
     }
     // Fields often have no name, so "text area" means the only text area there is.
     let unnamed = controls.filter { $0.name.isEmpty && simple($0.kind) == wanted }
-    return unnamed.count == 1 ? unnamed[0] : nil
+    if unnamed.count == 1 { return unnamed[0] }
+    // "Save button" and "Place field" say what it is as well. That also tells two things with one name apart.
+    let words = name.split(separator: " ")
+    guard words.count > 1, let kind = words.last?.lowercased(), ActionParser.kinds.contains(kind) else { return nil }
+    let short = words.dropLast().joined(separator: " ")
+    return try find(short, in: controls.filter { $0.kind.contains(kind) }) ?? find(short, in: controls)
+  }
+
+  /// The control at a point. The smallest one, since a button can stand in a row.
+  static func at(_ point: CGPoint, in controls: [Control]) -> Control? {
+    controls.filter { !$0.name.isEmpty && $0.kind != "scroll area" && $0.frame.contains(point) }
+      .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+  }
+  /// How far the control at this point has moved since it was listed. Nothing when there is no
+  /// control there, or when it can't be told apart from another one.
+  static func shift(of point: CGPoint, from before: [Control], to now: [Control]) -> CGVector {
+    guard let meant = at(point, in: before) else { return .zero }
+    let same = { (control: Control) in control.kind == meant.kind && control.name == meant.name }
+    guard before.filter(same).count == 1, let there = now.first(where: same), now.filter(same).count == 1 else { return .zero }
+    return CGVector(dx: there.frame.midX - meant.frame.midX, dy: there.frame.midY - meant.frame.midY)
   }
 
   /// Names each unnamed control after the words to its left, or just above it.

@@ -231,6 +231,8 @@ enum ActionParser {
     return .move(at, speed: speed)
   }
 
+  /// What CONTROLS calls things, after their name.
+  static let kinds: Set<String> = ["button", "menu", "item", "field", "icon", "bar", "row", "link", "checkbox", "option", "pop-up", "text", "area", "slider", "tab"]
   private static func click(_ verb: String, _ rest: String) throws -> Action {
     var button = verb == "rightclick" ? MouseButton.right : .left
     var count = verb == "doubleclick" ? 2 : verb == "tripleclick" ? 3 : 1
@@ -240,7 +242,6 @@ enum ActionParser {
     if let quote = rest.firstIndex(where: quotes.contains), let (name, tail) = named(String(rest[quote...])) {
       at = try spot(name)
       // Small models copy the whole line from the list: "Save" button 512,300.
-      let kinds: Set<String> = ["button", "menu", "item", "field", "icon", "bar", "row", "link", "checkbox", "option", "pop-up", "text", "area", "slider", "tab"]
       rest = rest[..<quote] + " " + tail.split(separator: " ").filter { !kinds.contains($0.lowercased()) && !$0.contains(",") && !$0.hasPrefix("(") }
         .joined(separator: " ")
     }

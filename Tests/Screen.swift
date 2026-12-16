@@ -29,6 +29,22 @@ func testScreen() async throws {
   expectEqual(try ControlReader.find("save as", in: controls)?.name, "Save As…", "punctuation doesn't matter")
   expectEqual(try ControlReader.find("%", in: controls)?.name, "%", "a name that's only a sign")
   expectEqual(try ControlReader.find("Print", in: controls), nil, "not there")
+  let field = Control(kind: "field", name: "Place", frame: CGRect(x: 200, y: 0, width: 20, height: 20))
+  let menu = Control(kind: "menu", name: "Edit", frame: CGRect(x: 600, y: 0, width: 20, height: 20))
+  expectEqual(try ControlReader.find("Place field", in: controls + [field]), field, "a name with its kind")
+  expectEqual(try ControlReader.find("Edit menu", in: controls + [menu]), menu, "the kind tells two with one name apart")
+  expectEqual(try ControlReader.find("Place option", in: controls + [field]), field, "the wrong kind still finds it")
+
+  let row = Control(kind: "row", name: "Documents", frame: CGRect(x: 0, y: 0, width: 500, height: 20))
+  expectEqual(ControlReader.at(CGPoint(x: 45, y: 5), in: [row] + controls)?.name, "Save As…", "the button, not the row it's in")
+  expectEqual(ControlReader.at(CGPoint(x: 900, y: 5), in: controls), nil, "nothing there")
+
+  // A step can push down what the next one clicks
+  let pushed = controls.map { var moved = $0; moved.frame.origin.y += 40; return moved }
+  expectEqual(ControlReader.shift(of: CGPoint(x: 45, y: 5), from: controls, to: pushed), CGVector(dx: 0, dy: 40), "it follows the control")
+  expectEqual(ControlReader.shift(of: CGPoint(x: 165, y: 5), from: controls, to: pushed), .zero, "not when two have that name")
+  expectEqual(ControlReader.shift(of: CGPoint(x: 300, y: 5), from: controls, to: pushed), .zero, "nothing was there")
+  expectEqual(ControlReader.shift(of: CGPoint(x: 45, y: 5), from: controls, to: []), .zero, "it's gone")
   expectProblem("two with one name") { _ = try ControlReader.find("Edit", in: controls) }
   expectProblem("disabled") { _ = try ControlReader.find("Delete", in: controls) }
 

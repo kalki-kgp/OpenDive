@@ -37,6 +37,11 @@ import SwiftUI
   private var skipPause = false
   /// The app that a click brought forward since the last picture.
   private var switchedTo: String?
+  /// The menus that were open in the last picture.
+  private var menusSeen: Set<UInt32> = []
+  /// What CONTROLS said beside the last picture, and whether a step has changed anything since.
+  private var listed: [Control] = []
+  private var hasActed = false
   private var pointerStart: (at: CGPoint, time: Double)?
   private var awake: NSObjectProtocol?
   private let statusItems = StatusItems()
@@ -131,6 +136,8 @@ import SwiftUI
     }
     guard let newest else { throw Problem("No picture of the screen arrived. Try again.") }
     switchedTo = nil
+    menusSeen = WindowInfo.openMenus()
+    (listed, hasActed) = ([], false)
     let frames = feed.story(count: max(1, wanted.frames), window: 4)
     var look = Look(
       frames: frames.isEmpty ? [newest] : frames,
@@ -171,6 +178,7 @@ import SwiftUI
     if preferences.video.listsControls {
       let began = ContinuousClock.now
       let controls = await controls()
+      listed = controls
       if !controls.isEmpty { lines.append("CONTROLS\n" + ControlReader.text(controls, space)) }
       let time = (ContinuousClock.now - began) / .milliseconds(1)
       if time > 250 { Log.shared.add(.info, "Reading \(controls.count) controls in \(front) took \(Int(time)) ms") }
@@ -187,9 +195,14 @@ import SwiftUI
     if asked.touchesMac, let switchedTo {
       throw Problem("Your last click landed on \(switchedTo) and brought it to the front. Look at the new picture before going on.")
     }
+    // A position picked before a menu opened can only be a guess at what is in it.
+    if asked.usesPicture, !WindowInfo.openMenus().isSubset(of: menusSeen) {
+      throw Problem("A menu has opened that isn't in your picture, so nothing was clicked. Look at the new picture, then click what you want in the menu by its name.")
+    }
     try await makeRoom(for: asked)
-    let action = try await located(asked, look.space)
+    let action = try await followed(try await located(asked, look.space), asked, look.space)
     if action.touchesMac {
+      hasActed = true
       try await check(action, look)
       if action.scope == .pointer || action.scope == .button {
         if pointerStart == nil { pointerStart = (await desktop.pointer, ProcessInfo.processInfo.systemUptime) }
@@ -220,10 +233,17 @@ import SwiftUI
       let pointer = await desktop.pointer
       let target = try spot.map { try space.point($0, from: pointer) }
       noteSwitch(at: target ?? pointer)
+      let menus = WindowInfo.openMenus()
       try await through(target ?? pointer) {
         if let target { try await self.desktop.move(to: target) }
         self.pointer.clicked()
         try await self.desktop.click(button, at: target, count: count)
+      }
+      // A menu takes a moment to close after a choice, and swallows any click until then.
+      for _ in 0..<40 where !menus.isEmpty && WindowInfo.openMenus() == menus { try await Task.sleep(for: .milliseconds(20)) }
+      // A position says little a few steps later, and small models then click the same thing again.
+      if case .click(_, let spot?, _) = asked, asked.usesPicture, let control = ControlReader.at(try space.point(spot, from: .zero), in: listed) {
+        return "(\"\(control.name)\" \(control.kind))"
       }
     case .holdButton(let button): try await desktop.hold(button)
     case .drag(let from, let to):
@@ -319,6 +339,7 @@ import SwiftUI
     } while ContinuousClock.now < end
     let more = last.filter { $0.kind == "scroll area" }.map(\.note)
     let hint = more.contains { $0.contains("more below") } ? " There is more below, so it may be further down: scroll down 400." : more.isEmpty ? "" : " There is more above."
+    if let app = AppFinder.named(name) { throw Problem("“\(name)” is not on screen. It is an app: open \(app.name)") }
     throw Problem("There is nothing called “\(name)” on screen.\(hint.isEmpty ? " Use a name from CONTROLS, or a position." : hint)")
   }
   /// Swaps names for positions, read from the app just before the step.
@@ -363,6 +384,16 @@ import SwiftUI
       return .draw(mark, canvas: canvas)
     default: return action
     }
+  }
+
+  /// An earlier step of the same reply can move things, such as a new row that pushes a button down.
+  /// A position on something from CONTROLS means that thing, wherever it is now.
+  private func followed(_ action: Action, _ asked: Action, _ space: PictureSpace) async throws -> Action {
+    guard hasActed, !listed.isEmpty, asked.usesPicture, case .click(let button, let spot?, let count) = action else { return action }
+    let point = try space.point(spot, from: .zero)
+    let moved = ControlReader.shift(of: point, from: listed, to: await controls())
+    guard hypot(moved.dx, moved.dy) > 4 else { return action }
+    return .click(button, at: space.spot(CGPoint(x: point.x + moved.dx, y: point.y + moved.dy)), count: count)
   }
 
   func letGo() async {
