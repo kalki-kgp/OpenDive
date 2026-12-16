@@ -85,7 +85,9 @@ enum ControlReader {
       }
       if found.count > 1 { throw Problem("\(found.count) things are called “\(name)”. Use the position of the one you mean.") }
     }
-    return nil
+    // Fields often have no name, so "text area" means the only text area there is.
+    let unnamed = controls.filter { $0.name.isEmpty && simple($0.kind) == wanted }
+    return unnamed.count == 1 ? unnamed[0] : nil
   }
 
   static func text(_ controls: [Control], _ space: PictureSpace) -> String {

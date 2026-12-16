@@ -16,6 +16,8 @@ struct VideoSettings: Codable, Equatable {
   var heardSeconds = 60.0
   /// Let the model see OpenDive's own windows and drawings.
   var showsOpenDive = false
+  /// Keep private browser windows out of the pictures.
+  var hidesPrivateWindows = true
   var showsPointer = true
   /// Add the names and exact positions of buttons and fields, which makes clicks land.
   var listsControls = true
@@ -93,6 +95,12 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   private(set) var display: DisplayInfo?
   private(set) var settings = VideoSettings()
   private(set) var hidden: Set<String> = []
+  private var drawings: Set<CGWindowID> = []
+  /// The private windows being left out, and the other windows of the same apps.
+  private var privacy: [UInt32: Bool] = [:]
+  private var lookout: Task<Void, Never>?
+  /// Pictures from before this time show something that must not be seen.
+  private var notBefore = 0.0
   /// The recording being made, so its log can be saved next to it.
   private var file: (url: URL, began: Date)?
   var onFailure: (@Sendable (String) -> Void)?
@@ -110,8 +118,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     guard let source = content.displays.first(where: { $0.displayID == display.id }) else {
       throw Problem("Display \(display.number) is not connected.")
     }
-    let filter = SCContentFilter(
-      display: source, excludingApplications: Self.leftOut(content, settings, hidden), exceptingWindows: content.windows.filter { drawings.contains($0.windowID) })
+    let filter = Self.filter(source, content, settings, hidden, drawings)
     let config = SCStreamConfiguration()
     let size = Self.size(of: display.bounds.size, width: settings.width)
     config.width = Int(size.width)
@@ -133,22 +140,66 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       self.display = display
       self.settings = settings
       self.hidden = hidden
+      self.drawings = drawings
+      privacy = [:]
+      notBefore = 0
+    }
+    guard settings.hidesPrivateWindows else { return }
+    _ = await hidePrivateWindows()
+    // One may open in the middle of a job, and a recording runs the whole time.
+    lookout = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(400))
+        _ = await self?.hidePrivateWindows()
+      }
     }
   }
-  private static func leftOut(_ content: SCShareableContent, _ settings: VideoSettings, _ hidden: Set<String>) -> [SCRunningApplication] {
-    content.applications.filter {
-      $0.processID == ProcessInfo.processInfo.processIdentifier ? !settings.showsOpenDive : hidden.contains($0.bundleIdentifier)
+  private static func filter(
+    _ display: SCDisplay, _ content: SCShareableContent, _ settings: VideoSettings, _ hidden: Set<String>, _ drawings: Set<CGWindowID>
+  ) -> SCContentFilter {
+    let secret = settings.hidesPrivateWindows
+      ? Set(content.windows.filter { WindowInfo.isPrivate($0.title ?? "") }.compactMap { $0.owningApplication?.processID }) : []
+    let out = content.applications.filter {
+      $0.processID == ProcessInfo.processInfo.processIdentifier ? !settings.showsOpenDive : hidden.contains($0.bundleIdentifier) || secret.contains($0.processID)
+    }
+    // A browser with a private window is left out, except for its other windows.
+    let kept = content.windows.filter { window in
+      if drawings.contains(window.windowID) { return true }
+      guard let app = window.owningApplication, secret.contains(app.processID), !hidden.contains(app.bundleIdentifier) else { return false }
+      return !WindowInfo.isPrivate(window.title ?? "")
+    }
+    return SCContentFilter(display: display, excludingApplications: out, exceptingWindows: kept)
+  }
+  /// Updates the pictures when a private window opened or closed. True when earlier ones were dropped.
+  func hidePrivateWindows() async -> Bool {
+    let now = WindowInfo.privacy(WindowInfo.visible())
+    let changed = lock.withLock {
+      guard stream != nil, settings.hidesPrivateWindows, now != privacy else { return false }
+      privacy = now
+      return true
+    }
+    if changed { await refilter(dropping: true) }
+    return changed
+  }
+  private func refilter(dropping: Bool) async {
+    let (stream, display, settings, hidden, drawings) = lock.withLock { (self.stream, self.display, self.settings, self.hidden, self.drawings) }
+    guard let stream, let display, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+      let source = content.displays.first(where: { $0.displayID == display.id })
+    else { return }
+    do { try await stream.updateContentFilter(Self.filter(source, content, settings, hidden, drawings)) } catch {
+      Log.shared.add(.problem, "Updating what the model sees: \(error.localizedDescription)")
+    }
+    guard dropping else { return }
+    lock.withLock {
+      notBefore = ProcessInfo.processInfo.systemUptime
+      (frames, newest) = ([], nil)
     }
   }
 
   /// Shows the model a window that opened after the feed started.
   func include(_ drawings: Set<CGWindowID>) async {
-    guard let stream = lock.withLock({ self.stream }), let display, !settings.showsOpenDive,
-      let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-      let source = content.displays.first(where: { $0.displayID == display.id })
-    else { return }
-    let shown = content.windows.filter { drawings.contains($0.windowID) }
-    try? await stream.updateContentFilter(SCContentFilter(display: source, excludingApplications: Self.leftOut(content, settings, hidden), exceptingWindows: shown))
+    lock.withLock { self.drawings = drawings }
+    if !settings.showsOpenDive { await refilter(dropping: false) }
   }
 
   private func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {
@@ -192,6 +243,8 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       }
       return stream
     }
+    lookout?.cancel()
+    lookout = nil
     try? await old?.stopCapture()
     sound.stop()
     finishFile()
@@ -221,6 +274,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
     guard status == .complete, let buffer = sample.imageBuffer else { return }
     let due = lock.withLock {
+      guard time >= notBefore else { return false }
       newest = (buffer, time)
       confirmed = max(confirmed, time)
       return time - (frames.last?.time ?? 0) >= 1 / max(0.2, settings.modelRate) - 0.01
@@ -303,15 +357,14 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   }
 
   /// One small picture of another display.
-  static func thumbnail(of display: DisplayInfo, hiding hidden: Set<String> = [], width: Int = 480) async -> Data? {
+  static func thumbnail(of display: DisplayInfo, _ settings: VideoSettings, hiding hidden: Set<String> = [], width: Int = 480) async -> Data? {
     guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
       let source = content.displays.first(where: { $0.displayID == display.id })
     else { return nil }
     let config = SCStreamConfiguration()
     let size = size(of: display.bounds.size, width: width)
     (config.width, config.height) = (Int(size.width), Int(size.height))
-    let filter = SCContentFilter(
-      display: source, excludingApplications: leftOut(content, VideoSettings(), hidden), exceptingWindows: [])
+    let filter = filter(source, content, settings, hidden, [])
     guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
     return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.6])
   }

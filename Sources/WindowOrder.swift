@@ -8,6 +8,19 @@ struct WindowInfo: Equatable {
   /// 0 for ordinary windows. Menus, the Dock and the menu bar are above that.
   var layer: Int
   var frame: CGRect
+  var title = ""
+
+  /// How browsers mark a private window in its title.
+  static func isPrivate(_ title: String) -> Bool {
+    let title = title.lowercased()
+    return ["(incognito)", "[inprivate]", "- inprivate", "(inprivate)", "(private browsing)", "— private browsing", "- private browsing", "- brave (private)", "(private)"]
+      .contains(where: title.hasSuffix) || title.hasPrefix("private browsing")
+  }
+  /// Every window of an app that has a private one open, and whether it is private. Empty when none is.
+  static func privacy(_ windows: [WindowInfo]) -> [UInt32: Bool] {
+    let owners = Set(windows.filter { isPrivate($0.title) }.map(\.process))
+    return Dictionary(windows.filter { owners.contains($0.process) }.map { ($0.id, isPrivate($0.title)) }) { $0 || $1 }
+  }
 
   /// Other apps' windows, front to back.
   static func visible() -> [WindowInfo] {
@@ -18,7 +31,8 @@ struct WindowInfo: Equatable {
         let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds)
       else { return nil }
       return WindowInfo(
-        id: id, process: process, app: window[kCGWindowOwnerName] as? String ?? "another app", layer: window[kCGWindowLayer] as? Int ?? 0, frame: frame)
+        id: id, process: process, app: window[kCGWindowOwnerName] as? String ?? "another app", layer: window[kCGWindowLayer] as? Int ?? 0, frame: frame,
+        title: window[kCGWindowName] as? String ?? "")
     }
   }
 

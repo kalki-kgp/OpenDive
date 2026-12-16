@@ -94,6 +94,7 @@ struct SettingsView: View {
       Number("Frames kept for the model per second", $app.preferences.video.modelRate, 0.5...10)
     } footer: { Text("Larger pictures make small text easier to read, and cost more on paid models.") }
     Section {
+      Toggle("Leave out private browser windows", isOn: $app.preferences.video.hidesPrivateWindows)
       Toggle("Include the pointer", isOn: $app.preferences.video.showsPointer)
       Toggle("Include the names and positions of buttons", isOn: $app.preferences.video.listsControls)
       Toggle("Include small pictures of other displays", isOn: $app.preferences.video.showsOtherDisplays)

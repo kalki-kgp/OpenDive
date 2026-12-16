@@ -113,6 +113,7 @@ import SwiftUI
     let mine = preferences.connection.map { (coordinates: $0.coordinates, frames: $0.frames) }
     guard let wanted = visitor ?? mine, let display else { throw Problem("Add a model in Settings first.") }
     var newest: Frame?
+    let time = await feed.hidePrivateWindows() ? ProcessInfo.processInfo.systemUptime : time
     if let time {
       newest = try await feed.settled(after: time)
     } else {
@@ -130,7 +131,7 @@ import SwiftUI
       space: PictureSpace(display: display.bounds, picture: newest.size, coordinates: wanted.coordinates))
     let others = DisplayInfo.all().filter { $0.id != display.id }
     if preferences.video.showsOtherDisplays, visitor != nil || preferences.connection?.kind != .local {
-      for other in others { if let picture = await ScreenFeed.thumbnail(of: other, hiding: preferences.hiddenApps) { look.thumbnails.append(picture) } }
+      for other in others { if let picture = await ScreenFeed.thumbnail(of: other, preferences.video, hiding: preferences.hiddenApps) { look.thumbnails.append(picture) } }
     }
     look.facts = await facts(look.space, display, others)
     return look
@@ -148,6 +149,7 @@ import SwiftUI
     if let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, preferences.hiddenApps.contains(id) {
       lines.append("The person keeps \(front) private, so it isn't in the pictures. Don't use it.")
     }
+    if frontIsPrivate { lines.append("The window in front is a private browser window, so it isn't in the pictures. Don't use it.") }
     lines.append("In front: \(front). Pointer \(place). Time: \(Date.now.formatted(date: .abbreviated, time: .shortened)).")
     let held = await desktop.held
     if !held.isEmpty { lines.append("Held down: \(held.joined(separator: ", ")).") }
@@ -266,8 +268,12 @@ import SwiftUI
 
   // MARK: Finding controls by name
 
+  private var frontIsPrivate: Bool {
+    guard preferences.video.hidesPrivateWindows, let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+    return WindowInfo.visible().first { $0.process == front && $0.layer == 0 }.map { WindowInfo.isPrivate($0.title) } ?? false
+  }
   private func controls() async -> [Control] {
-    guard let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+    guard !frontIsPrivate, let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
       !preferences.hiddenApps.contains(app.bundleIdentifier ?? "")
     else { return [] }
     let (process, area) = (app.processIdentifier, display.bounds)

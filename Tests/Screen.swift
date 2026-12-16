@@ -82,6 +82,23 @@ func testScreen() async throws {
   expectEqual(WindowInfo.switches(at: CGPoint(x: 320, y: 420), front: 1, windows: order), nil, "its own menu, over the other app")
   expectEqual(WindowInfo.switches(at: CGPoint(x: 900, y: 700), front: 1, windows: order), nil, "no window at all")
 
+  // Private browser windows
+  for title in ["News - Google Chrome (Incognito)", "Start — Private Browsing", "Bing - Microsoft Edge [InPrivate]", "Private Browsing"] {
+    expect(WindowInfo.isPrivate(title), "\(title) is private")
+  }
+  expect(!WindowInfo.isPrivate("How private browsing works - Google Chrome"), "a page about it isn't")
+  func browser(_ id: UInt32, _ process: pid_t, _ title: String) -> WindowInfo {
+    WindowInfo(id: id, process: process, app: "Browser", layer: 0, frame: .zero, title: title)
+  }
+  expectEqual(WindowInfo.privacy([browser(1, 5, "News"), browser(2, 6, "Notes")]), [:], "nothing to hide")
+  expectEqual(
+    WindowInfo.privacy([browser(1, 5, "News"), browser(2, 6, "Notes"), browser(3, 5, "Bank (Incognito)")]), [1: false, 3: true],
+    "only the private window is hidden, and the same app's other windows are kept")
+  // A field without a name
+  let area = Control(kind: "text area", name: "", frame: CGRect(x: 0, y: 0, width: 50, height: 50))
+  expectEqual(try ControlReader.find("text area", in: [area]), area, "the only text area")
+  expectEqual(try ControlReader.find("text area", in: [area, area]), nil, "not when there are two")
+
   // Drawings stay with the window they were made on
   try draw("box 100,100,200,200 red id a")
   try draw("box 500,500,600,600 red id b")
