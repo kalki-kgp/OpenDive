@@ -27,6 +27,7 @@ import SwiftUI
   private var splitting: Task<Void, Never>?
   private var recordingNow: RecordingSettings?
   private var skipPause = false
+  private let statusItems = StatusItems()
 
   init(_ preferences: Preferences) {
     self.preferences = preferences
@@ -34,6 +35,7 @@ import SwiftUI
       guard let self else { return false }
       return MainActor.assumeIsolatedOrAsync { self.skipPending() }
     }
+    if AXIsProcessTrusted() { _ = statusItems.current(in: .infinite) }
     feed.onFailure = { text in Log.shared.add(.problem, text) }
   }
 
@@ -226,9 +228,8 @@ import SwiftUI
     guard let display, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier
     else { return [] }
     let (process, area) = (app.processIdentifier, display.bounds)
-    return await Task.detached(priority: .userInitiated) {
-      ControlReader.visible(process: process, in: area) + ControlReader.statusItems(in: area)
-    }.value
+    let icons = statusItems.current(in: area)
+    return await Task.detached(priority: .userInitiated) { ControlReader.visible(process: process, in: area) }.value + icons
   }
   /// Waits a moment for the control, since the step before may have just opened its window or menu.
   private func find(_ name: String) async throws -> Control {
@@ -258,7 +259,7 @@ import SwiftUI
       guard let name = mark.points.first?.name else { return action }
       let frame = try await find(name).frame
       switch mark.kind {
-      case .circle:
+      case .circle where frame.width < frame.height * 2:
         mark.points = [space.spot(CGPoint(x: frame.midX, y: frame.midY))]
         let radius = max(16, hypot(frame.width, frame.height) / 2 + 4)
         mark.radius = radius / space.length(1)
@@ -268,7 +269,12 @@ import SwiftUI
         let x = min(frame.minX, space.display.maxX - 20 - Double(mark.text.count) * 10)
         mark.points = [space.spot(CGPoint(x: max(space.display.minX + 4, x), y: below ? frame.maxY + 10 : frame.minY - 44))]
       default:
-        let around = frame.insetBy(dx: -5, dy: -5).intersection(space.display)
+        let around = frame.insetBy(dx: -5, dy: mark.kind == .circle ? -2 : -5).intersection(space.display)
+        // A circle around something wide would cover its neighbours, so it becomes a pill.
+        if mark.kind == .circle {
+          mark.kind = .box
+          mark.corner = around.height / 2 / space.length(1)
+        }
         mark.points = [space.spot(around.origin), space.spot(CGPoint(x: around.maxX - 1, y: around.maxY - 1))]
       }
       return .draw(mark, canvas: canvas)

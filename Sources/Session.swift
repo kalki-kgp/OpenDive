@@ -125,6 +125,7 @@ struct Look {
   // MARK: The loop
 
   private func run(_ mine: Int) async {
+    let began = ContinuousClock.now
     do {
       try await steps(mine)
     } catch is CancellationError {
@@ -137,6 +138,7 @@ struct Look {
     }
     guard mine == revision else { return }
     await hands.letGo()
+    Log.shared.add(.info, String(format: "Finished after %.1fs", (ContinuousClock.now - began) / .seconds(1)))
     work = nil
     state = .idle
     isThinking = false

@@ -46,14 +46,20 @@ enum ControlReader {
     }
     return found
   }
-  /// The icons at the right end of the menu bar, such as the clock and Wi-Fi.
-  static func statusItems(in display: CGRect) -> [Control] {
-    let names: Set<String> = ["com.apple.controlcenter", "com.apple.systemuiserver", "com.apple.Spotlight", "com.apple.TextInputMenuAgent"]
-    return NSWorkspace.shared.runningApplications.filter { names.contains($0.bundleIdentifier ?? "") }.flatMap { app -> [Control] in
+  /// The icons at the right end of the menu bar, such as the clock, Wi-Fi and other apps' icons.
+  /// Every running app has to be asked, which is slow, so use `StatusItems` for the last answer.
+  static func statusItems() -> [Control] {
+    NSWorkspace.shared.runningApplications.flatMap { app -> [Control] in
       let root = AXUIElementCreateApplication(app.processIdentifier)
-      AXUIElementSetMessagingTimeout(root, 0.1)
-      guard let bar = element(root, "AXExtrasMenuBar") else { return [] }
-      return children(bar).compactMap { read($0)?.control(clip: display, kind: "menu bar icon") }
+      AXUIElementSetMessagingTimeout(root, 0.25)
+      guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier, let bar = element(root, "AXExtrasMenuBar") else { return [] }
+      return children(bar).compactMap { read($0) }.compactMap { item in
+        // The system's own icons sit inside unnamed groups. Other apps may not name theirs at all.
+        var name = [item.title, item.about, item.hint].first { !$0.isEmpty } ?? label(inside: item)
+        if name.isEmpty, item.role == kAXMenuBarItemRole { name = app.localizedName ?? "" }
+        guard !name.isEmpty, item.frame.width > 3 else { return nil }
+        return Control(kind: "menu bar icon", name: String(name.prefix(60)), frame: item.frame)
+      }
     }
   }
 
@@ -164,8 +170,7 @@ enum ControlReader {
     while next < waiting.count, next < 12 {
       defer { next += 1 }
       guard let item = read(waiting[next]) else { continue }
-      if !item.words.isEmpty { return item.words }
-      if !item.title.isEmpty { return item.title }
+      if let name = [item.words, item.title, item.about].first(where: { !$0.isEmpty }) { return name }
       waiting += item.children
     }
     return ""
@@ -186,6 +191,29 @@ enum ControlReader {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(owner, name as CFString, &value)
     return value as? Bool ?? false
+  }
+}
+
+/// The menu bar icons, asked for again in the background every so often. They rarely move.
+final class StatusItems: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [Control] = []
+  private var asked = -Double.infinity
+
+  func current(in display: CGRect) -> [Control] {
+    let now = ProcessInfo.processInfo.systemUptime
+    let (items, isOld) = lock.withLock {
+      let old = now - asked > 20
+      if old { asked = now }
+      return (self.items, old)
+    }
+    if isOld {
+      DispatchQueue.global(qos: .userInitiated).async {
+        let new = ControlReader.statusItems()
+        self.lock.withLock { self.items = new }
+      }
+    }
+    return items.filter { display.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
   }
 }
 
