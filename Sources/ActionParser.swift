@@ -139,6 +139,9 @@ enum ActionParser {
     case "open":
       guard !rest.isEmpty, rest.count <= 120 else { throw Problem("open needs an app name.") }
       return .open(unquote(rest))
+    case "display":
+      guard let number = Int(rest), number > 0 else { throw Problem("Use display NUMBER from the display list.") }
+      return .display(number)
     case "erase":
       let (id, tail) = split(rest)
       guard !id.isEmpty else { throw Problem("Use erase ID.") }

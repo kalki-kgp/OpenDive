@@ -98,6 +98,8 @@ enum Action: Equatable {
   case ink(InkAction)
   // Work
   case open(String)
+  /// Look at, and act on, another display.
+  case display(Int)
   case task(TaskAction)
   case files(FileAction)
   case history(HistoryAction)

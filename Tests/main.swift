@@ -26,6 +26,7 @@ let suites: [(String, () async throws -> Void)] = [
   ("work", testWork),
   ("engines", testEngines),
   ("input", testInput),
+  ("screen", testScreen),
 ]
 
 let wanted = Set(CommandLine.arguments.dropFirst())
