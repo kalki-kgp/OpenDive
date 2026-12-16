@@ -82,7 +82,7 @@ struct Board: Equatable {
   // MARK: Ink
 
   /// Applies an ink command and returns how many seconds it takes to appear.
-  mutating func apply(_ action: InkAction, now: Double, _ place: (Spot, CGPoint?) throws -> CGPoint, _ length: (Double) -> Double) throws
+  mutating func apply(_ action: InkAction, now: Double, style: DrawingSettings = DrawingSettings(), _ place: (Spot, CGPoint?) throws -> CGPoint, _ length: (Double) -> Double) throws
     -> Double
   {
     switch action {
@@ -104,8 +104,8 @@ struct Board: Equatable {
       if tool.down != nil, let at = tool.at { points.append(at) }
       for spot in spots { points.append(try place(spot, points.last ?? tool.at)) }
       tool.at = points.last
-      let path = Self.smooth(points)
-      let seconds = min(4, Self.distance(path) / max(1, tool.speed))
+      let path = style.smooths ? Self.smooth(points) : points
+      let seconds = min(4, Self.distance(path) / max(1, tool.speed * style.speed))
       if name == .eraser {
         erase(along: path, radius: tool.size / 2)
       } else {

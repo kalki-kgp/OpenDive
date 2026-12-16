@@ -98,3 +98,12 @@ enum InkAction: Equatable {
   case cutSelection
   case paste(Spot?)
 }
+
+extension InkAction {
+  var tool: InkTool? {
+    switch self {
+    case .move(let tool, _), .lift(let tool), .stroke(let tool, _, _, _, _, _): tool
+    default: nil
+    }
+  }
+}

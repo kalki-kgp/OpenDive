@@ -122,6 +122,8 @@ struct PendingClick: Equatable {
 @MainActor final class OverlayModel: ObservableObject {
   @Published var board = Board()
   @Published var pending: PendingClick?
+  /// The latest step, when Settings asks for steps to be shown.
+  @Published var step = ""
 }
 
 private struct OverlayView: View {
@@ -130,6 +132,11 @@ private struct OverlayView: View {
     ZStack(alignment: .topLeading) {
       BoardView(board: model.board)
       if let pending = model.pending { PendingClickView(pending: pending) }
+      if !model.step.isEmpty {
+        Text(model.step).font(.title3.monospaced()).lineLimit(1).padding(.horizontal, 18).padding(.vertical, 10)
+          .glassEffect(.regular, in: Capsule()).padding(.bottom, 90)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+      }
     }.ignoresSafeArea()
   }
 }
@@ -178,6 +185,11 @@ private struct PendingClickView: View {
       }.buttonStyle(.glass))
     overlays[display.id] = (panel, model, close)
     return model
+  }
+  /// Takes away what belongs to a step in progress. Drawings stay.
+  func rest(_ display: DisplayInfo) {
+    guard let model = overlays[display.id]?.model else { return }
+    (model.pending, model.step) = (nil, "")
   }
   /// Shows the clear button only while there is something to clear.
   func refresh() {

@@ -32,7 +32,9 @@ struct Look {
   @Published private(set) var used = TokenUse()
   @Published private(set) var contextUsed = 0
   @Published private(set) var cost = 0.0
+  /// Seconds until the first words, and tokens each second after that, for the last reply.
   @Published private(set) var latency = 0.0
+  @Published private(set) var speed = 0.0
 
   var preferences: Preferences
   let store: WorkStore
@@ -116,6 +118,7 @@ struct Look {
     (turns, window, request, answer, problem, contextUsed) = ([], nil, "", "", nil, 0)
   }
   func dismissProblem() { problem = nil }
+  func dismissAnswer() { answer = "" }
   /// Waits for the current work to end. For the tests.
   func finish() async { await work?.value }
 
@@ -264,6 +267,7 @@ struct Look {
     var thought = ""
     let began = ContinuousClock.now
     var first = true
+    var written = 0
 
     func take(_ items: [Result<Action, Problem>]) async throws {
       for item in items {
@@ -288,6 +292,7 @@ struct Look {
         used.cached += use.cached
         used.output += use.output
         contextUsed = use.input + use.output
+        written = use.output
         cost +=
           (Double(use.input - use.cached) * connection.inputPrice + Double(use.cached) * connection.cachedPrice
             + Double(use.output) * connection.outputPrice) / 1_000_000
@@ -305,6 +310,8 @@ struct Look {
     } else {
       try await take(reader.finish())
     }
+    let writing = (ContinuousClock.now - began) / .seconds(1) - latency
+    speed = writing > 0.05 ? Double(written) / writing : 0
     if !thought.isEmpty { Log.shared.add(.thinking, thought) }
     Log.shared.add(.model, reply.text + String(format: "\n(first words after %.2fs, %.2fs in all)", latency, (ContinuousClock.now - began) / .seconds(1)))
     guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

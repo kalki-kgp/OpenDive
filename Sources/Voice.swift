@@ -6,6 +6,7 @@ import Speech
 final class LoudnessMeter: @unchecked Sendable {
   private let lock = NSLock()
   private var level: Float = 0
+  var response = BloomResponse.natural
   var value: Float { lock.withLock { level } }
   func reset() { lock.withLock { level = 0 } }
   func measure(_ buffer: AVAudioPCMBuffer) {
@@ -13,7 +14,7 @@ final class LoudnessMeter: @unchecked Sendable {
     var rms: Float = 0
     vDSP_rmsqv(samples[0], 1, &rms, vDSP_Length(buffer.frameLength))
     let loud = min(1, max(0, (20 * log10(max(rms, 0.000_01)) + 52) / 38))
-    lock.withLock { level += (loud - level) * (loud > level ? 0.6 : 0.18) }
+    lock.withLock { level += (loud - level) * (loud > level ? response.rise : response.fall) }
   }
 }
 
@@ -284,4 +285,8 @@ private final class MicrophoneFeed: @unchecked Sendable {
     }
     if error == nil, result.frameLength > 0 { out.yield(AnalyzerInput(buffer: result)) }
   }
+}
+
+enum Speech {
+  static func languages() async -> [Locale] { await SpeechTranscriber.supportedLocales.sorted { $0.identifier < $1.identifier } }
 }

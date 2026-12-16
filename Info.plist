@@ -12,6 +12,7 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>OpenDive listens while voice is on, so you can tell it what to do.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>OpenDive turns your speech into text on this Mac.</string>

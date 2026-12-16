@@ -40,6 +40,7 @@ final class InputWatch: @unchecked Sendable {
   private let lock = NSLock()
   private var activity = UserActivity()
   private var lastEscape = 0.0
+  private var taken = 0.0
   private var port: CFMachPort?
   private var thread: Thread?
   private var loop: CFRunLoop?
@@ -98,6 +99,10 @@ final class InputWatch: @unchecked Sendable {
     lock.withLock { activity.wait(for: scope, at: ProcessInfo.processInfo.systemUptime, quiet) }
   }
 
+  /// The last time the user clicked or typed, which can change the screen. Moving the mouse or
+  /// holding a modifier (as dictation apps ask for) does not count.
+  func lastTaken() -> Double { lock.withLock { taken } }
+
   /// Returns true to keep the event from the app in front.
   private func saw(_ type: CGEventType, _ event: CGEvent) -> Bool {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -112,6 +117,7 @@ final class InputWatch: @unchecked Sendable {
       lock.withLock {
         activity.note(.click, at: now)
         activity.buttonsDown += 1
+        taken = now
       }
     case .leftMouseUp, .rightMouseUp, .otherMouseUp:
       lock.withLock {
@@ -131,7 +137,10 @@ final class InputWatch: @unchecked Sendable {
         }
         if twice { onStop?() }
       }
-      lock.withLock { activity.note(.keyboard, at: now) }
+      lock.withLock {
+        activity.note(.keyboard, at: now)
+        taken = now
+      }
     default: break
     }
     return false

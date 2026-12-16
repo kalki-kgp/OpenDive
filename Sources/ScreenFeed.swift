@@ -90,7 +90,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   static var allowed: Bool { CGPreflightScreenCaptureAccess() }
   var isRunning: Bool { lock.withLock { stream != nil } }
 
-  func start(_ display: DisplayInfo, _ settings: VideoSettings, record file: URL? = nil, microphone: Bool = false) async throws {
+  func start(_ display: DisplayInfo, _ settings: VideoSettings, recording options: RecordingSettings? = nil) async throws {
     await stop()
     let content: SCShareableContent
     do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) } catch {
@@ -109,23 +109,39 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     config.pixelFormat = kCVPixelFormatType_32BGRA
     config.showsCursor = settings.showsPointer
     config.queueDepth = 5
-    config.captureMicrophone = file != nil && microphone
+    config.captureMicrophone = options?.includesMicrophone == true
+    config.capturesAudio = options?.includesSound == true
+    config.excludesCurrentProcessAudio = false
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-    if let file {
-      let options = SCRecordingOutputConfiguration()
-      options.outputURL = file
-      options.outputFileType = .mp4
-      let output = SCRecordingOutput(configuration: options, delegate: RecordingLog.shared)
-      try stream.addRecordingOutput(output)
-      recording = output
-    }
+    if let options { recording = try Self.record(stream, options) }
     try await stream.startCapture()
     lock.withLock {
       self.stream = stream
       self.display = display
       self.settings = settings
     }
+  }
+
+  private static func record(_ stream: SCStream, _ options: RecordingSettings) throws -> SCRecordingOutput {
+    let folder = URL(filePath: NSString(string: options.folder).expandingTildeInPath, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let name = DateFormatter()
+    name.locale = Locale(identifier: "en_US_POSIX")
+    name.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    let config = SCRecordingOutputConfiguration()
+    config.outputURL = folder.appending(path: "OpenDive \(name.string(from: .now)).mp4")
+    config.outputFileType = .mp4
+    let output = SCRecordingOutput(configuration: config, delegate: RecordingLog.shared)
+    try stream.addRecordingOutput(output)
+    Log.shared.add(.info, "Recording to \(config.outputURL.path(percentEncoded: false))")
+    return output
+  }
+  /// Ends the recording file and carries on in a new one.
+  func splitRecording(_ options: RecordingSettings) throws {
+    guard let stream = lock.withLock({ self.stream }), let old = recording else { return }
+    try stream.removeRecordingOutput(old)
+    recording = try Self.record(stream, options)
   }
 
   func stop() async {

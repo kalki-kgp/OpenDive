@@ -26,8 +26,33 @@ struct VoiceSettings: Codable, Equatable {
 struct RecordingSettings: Codable, Equatable {
   var saves = false
   var includesMicrophone = false
+  var includesSound = false
   var folder = "~/Movies/OpenDive"
+  /// Start a new file after this many minutes. Zero keeps one file per job.
+  var splitMinutes = 0.0
+  /// Keep recording this long after a job ends, in seconds.
+  var trailingSeconds = 2.0
 }
+
+/// How the pointer looks while OpenDive is using it.
+enum PointerStyle: String, Codable, CaseIterable {
+  case system, rings, black, bloom
+}
+
+/// How quickly the voice flower follows the sound.
+enum BloomResponse: String, Codable, CaseIterable {
+  case calm, natural, quick
+  var rise: Float { self == .calm ? 0.35 : self == .natural ? 0.6 : 0.85 }
+  var fall: Float { self == .calm ? 0.09 : self == .natural ? 0.18 : 0.38 }
+}
+
+struct DrawingSettings: Codable, Equatable {
+  var smooths = true
+  /// 1 is the pace the model asked for.
+  var speed = 1.0
+}
+
+enum Dock: String, Codable, CaseIterable { case left, center, right }
 
 /// A global shortcut as macOS stores it.
 struct KeyCombo: Codable, Equatable {
@@ -65,6 +90,15 @@ struct Preferences: Codable, Equatable {
   var showShortcut = KeyCombo.show
   var stopShortcut = KeyCombo.stop
   var topOffset = 12.0
+  var dock = Dock.center
+  var pointerStyle = PointerStyle.black
+  var bloom = BloomResponse.natural
+  var drawing = DrawingSettings()
+  /// Show each key and click on screen as it happens.
+  var showsSteps = false
+  /// Hand the keyboard back to the app in front as soon as a request is sent.
+  var keepsFocusInApp = true
+  var showsInDock = false
   var keepsWorkingWhenHidden = true
   var motion = true
   var loadsModelAtLaunch = false
@@ -103,6 +137,13 @@ struct Preferences: Codable, Equatable {
     read(.showShortcut, \.showShortcut)
     read(.stopShortcut, \.stopShortcut)
     read(.topOffset, \.topOffset)
+    read(.dock, \.dock)
+    read(.pointerStyle, \.pointerStyle)
+    read(.bloom, \.bloom)
+    read(.drawing, \.drawing)
+    read(.showsSteps, \.showsSteps)
+    read(.keepsFocusInApp, \.keepsFocusInApp)
+    read(.showsInDock, \.showsInDock)
     read(.keepsWorkingWhenHidden, \.keepsWorkingWhenHidden)
     read(.motion, \.motion)
     read(.loadsModelAtLaunch, \.loadsModelAtLaunch)

@@ -47,6 +47,16 @@ struct KeyLayout: Equatable, Sendable {
   }
   private static let keypad = Set<UInt16>([65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92])
 
+  /// The key as it's written on the keyboard, for showing a shortcut.
+  func label(for code: UInt16) -> String {
+    let signs = ["return": "↩", "tab": "⇥", "delete": "⌫", "escape": "⎋", "left": "←", "right": "→", "up": "↑", "down": "↓"]
+    if let name = KeyNames.special.filter({ $0.value == code }).keys.sorted(by: { ($0.count, $0) > ($1.count, $1) }).first {
+      return signs[name] ?? name.capitalized
+    }
+    let plain = strokes.first { $0.value == Stroke(code: code) }
+    return plain.map { String($0.key).uppercased() } ?? "key \(code)"
+  }
+
   func code(for name: String) throws -> Stroke {
     if let code = KeyNames.special[name] { return Stroke(code: code) }
     guard let c = name.first, name.count == 1, let stroke = strokes[c] else {

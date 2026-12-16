@@ -1,0 +1,317 @@
+import AppKit
+import Combine
+import ServiceManagement
+import SwiftUI
+
+/// Joins the composer, the session, the voice and the Mac together.
+@MainActor final class AppModel: ObservableObject {
+  enum Form: Equatable {
+    case hidden
+    /// The text field, with what's going on underneath.
+    case open
+    /// The flower, while talking.
+    case voice
+    /// Only a small pill, while working out of the way.
+    case pill
+  }
+  struct Notice: Equatable {
+    enum Fix: Equatable { case openModels, openWelcome, retry, none }
+    var text: String
+    var fix = Fix.none
+  }
+
+  @Published var preferences: Preferences { didSet { if preferences != oldValue { changed(from: oldValue) } } }
+  @Published private(set) var isShown = false
+  @Published private(set) var voiceState = Voice.State.off
+  /// Words heard so far.
+  @Published private(set) var heard = ""
+  @Published private(set) var serverState = LocalServer.State.off
+  @Published var notice: Notice?
+  /// The text in the composer. Steps wait while it's being written.
+  @Published var draft = "" { didSet { if draft != oldValue { editedAt = ProcessInfo.processInfo.systemUptime } } }
+  /// Type instead of talking while voice is on.
+  @Published var typesInVoice = false
+  @Published private(set) var missing = Runner.Missing(screen: false, control: false)
+  @Published private(set) var taskTitle = ""
+
+  let store: WorkStore
+  let runner: Runner
+  let session: Session
+  let voice = Voice()
+  let hotKeys = HotKeys()
+  let windows = Windows()
+  private(set) lazy var panel = ComposerPanel(self)
+  private var editedAt = 0.0
+  private var resting: Task<Void, Never>?
+  private var watching: Set<AnyCancellable> = []
+  private var lastRequest = ""
+
+  init() {
+    var preferences = Preferences.load()
+    if preferences.connections.isEmpty { preferences.connections = Connection.detected() }
+    do { store = try WorkStore(url: WorkStore.defaultURL) } catch {
+      Log.shared.add(.problem, "The saved work could not be opened: \(error.localizedDescription)")
+      store = try! WorkStore()
+    }
+    self.preferences = preferences
+    runner = Runner(preferences)
+    session = Session(preferences, store: store, hands: runner)
+    connect()
+  }
+
+  private func connect() {
+    runner.ownWindows = { [weak self] in [self?.panel].compactMap { $0 } }
+    runner.request = { [weak self] in self?.session.request ?? "" }
+    runner.isComposing = { [weak self] in
+      guard let self, self.panel.isKeyWindow, !self.draft.isEmpty else { return false }
+      return ProcessInfo.processInfo.systemUptime - self.editedAt < 8
+    }
+    runner.home = { [weak self] in self?.panel.pointerHome }
+    runner.watch.onStop = { [weak self] in Task { @MainActor in self?.stop() } }
+    session.onSay = { [weak self] text in if self?.voice.isOn == true { self?.voice.say(text) } }
+    session.onFinish = { [weak self] in self?.finished() }
+    voice.onState = { [weak self] in self?.voiceChanged($0) }
+    voice.onDraft = { [weak self] in self?.heard = $0 }
+    voice.onRequest = { [weak self] in self?.spoke($0) }
+    // The panel follows every change that can make it taller, shorter or disappear.
+    for source in [session.objectWillChange, runner.objectWillChange] {
+      source.receive(on: RunLoop.main).sink { [weak self] _ in self?.refresh() }.store(in: &watching)
+    }
+    Task { for await state in await LocalServer.shared.states() { serverState = state } }
+    apply()
+  }
+
+  // MARK: Starting
+
+  func launch() {
+    preferences.save()
+    _ = try? store.prune(days: preferences.keepDays)
+    if preferences.finishedSetup {
+      if preferences.loadsModelAtLaunch { loadModel() }
+    } else {
+      windows.showWelcome(self)
+    }
+    Log.shared.add(.info, "OpenDive \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") started")
+  }
+  func quit() async {
+    session.stop()
+    voice.stop()
+    await runner.letGo()
+    await runner.rest(now: true)
+    await LocalServer.shared.stop()
+  }
+
+  private func changed(from old: Preferences) {
+    preferences.save()
+    apply()
+    if old.showShortcut != preferences.showShortcut || old.stopShortcut != preferences.stopShortcut { registerShortcuts() }
+    // Swapping the local model out frees its memory straight away.
+    if old.connection?.kind == .local, preferences.connection?.kind != .local { Task { await LocalServer.shared.stop() } }
+    if old.dock != preferences.dock || old.topOffset != preferences.topOffset { panel.place(animated: true) }
+  }
+  private func apply() {
+    session.preferences = preferences
+    runner.preferences = preferences
+    store.limits = preferences.limits
+    voice.settings = preferences.voice
+    voice.meter.response = preferences.bloom
+    NSApp?.setActivationPolicy(preferences.showsInDock || windows.hasOpenWindow ? .regular : .accessory)
+  }
+  func registerShortcuts() {
+    let shown = hotKeys.set(1, preferences.showShortcut) { [weak self] in self?.toggle() }
+    let stop = hotKeys.set(2, preferences.stopShortcut) { [weak self] in self?.stop() }
+    if !shown { notice = Notice(text: "\(preferences.showShortcut.text) is used by another app. Pick another shortcut in Settings.") }
+    if !stop { notice = Notice(text: "\(preferences.stopShortcut.text) is used by another app. Pick another shortcut in Settings.") }
+  }
+
+  // MARK: The composer
+
+  var form: Form {
+    if !isShown { return session.state == .working || session.state == .paused ? .pill : .hidden }
+    return voice.isOn && !typesInVoice ? .voice : .open
+  }
+  func toggle() {
+    if isShown, panel.isKeyWindow || form == .voice { hide() } else { show() }
+  }
+  func show(voice wantsVoice: Bool? = nil) {
+    isShown = true
+    missing = .now
+    refresh()
+    if wantsVoice ?? preferences.voice.startsWithVoice, !voice.isOn { toggleVoice() }
+    panel.takeFocus()
+  }
+  func hide() {
+    isShown = false
+    voice.stop()
+    if !preferences.keepsWorkingWhenHidden { session.stop() }
+    panel.giveUpFocus()
+    refresh()
+  }
+  func refresh() { panel.showOrHide() }
+
+  // MARK: Requests
+
+  func submit(_ text: String? = nil) {
+    let text = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    missing = .now
+    guard preferences.connection != nil else {
+      notice = Notice(text: "Choose a model to continue.", fix: .openModels)
+      return
+    }
+    if missing.any {
+      notice = Notice(text: missing.screen ? "Allow OpenDive to see your screen." : "Allow OpenDive to control your Mac.", fix: .openWelcome)
+      return
+    }
+    notice = nil
+    draft = ""
+    lastRequest = text
+    resting?.cancel()
+    session.submit(text)
+    if preferences.keepsFocusInApp { panel.giveUpFocus() }
+    refresh()
+  }
+  func retry() {
+    notice = nil
+    session.dismissProblem()
+    if !lastRequest.isEmpty { submit(lastRequest) }
+  }
+  /// Stops the work first. With nothing to stop, it stops listening.
+  func stop() {
+    voice.hush()
+    if session.state != .idle {
+      session.stop()
+      cue(false)
+    } else if voice.isOn {
+      voice.stop()
+    }
+    refresh()
+  }
+  private func finished() {
+    refresh()
+    let wait = preferences.recording.saves ? preferences.recording.trailingSeconds : 0
+    resting = Task {
+      // Stay ready for a follow-up before letting the screen feed go.
+      try? await Task.sleep(for: .seconds(max(wait, voice.isOn ? 60 : 8)))
+      guard !Task.isCancelled, session.state == .idle else { return }
+      await runner.rest()
+    }
+  }
+
+  // MARK: Voice
+
+  func toggleVoice() {
+    if voice.isOn { return voice.stop() }
+    typesInVoice = false
+    Task { await voice.start() }
+  }
+  func toggleMute() { voice.setMuted(voiceState == .listening) }
+  private func voiceChanged(_ state: Voice.State) {
+    let was = voiceState
+    voiceState = state
+    heard = ""
+    if case .failed(let why) = state {
+      notice = Notice(text: why)
+      voice.stop()
+    }
+    if state == .listening, was == .starting { cue(true) }
+    if state == .off, was == .listening || was == .muted { cue(false) }
+    if state == .off { typesInVoice = false }
+    refresh()
+    if form == .open { panel.takeFocus() }
+  }
+  private func spoke(_ text: String) {
+    heard = ""
+    switch SpeechRequest.control(text) {
+    case .stop: session.state == .idle ? voice.stop() : stop()
+    case .pause where session.state == .working: session.pause()
+    case .resume where session.state == .paused: session.resume()
+    default: submit(text)
+    }
+  }
+  private func cue(_ on: Bool) {
+    guard preferences.voice.sounds else { return }
+    NSSound(named: on ? "Pop" : "Bottle")?.play()
+  }
+
+  // MARK: Models
+
+  func select(_ id: UUID) { preferences.selected = id }
+  func loadModel() {
+    guard let connection = preferences.connection, connection.kind == .local else { return }
+    Task {
+      do { _ = try await LocalServer.shared.engine(for: connection) } catch { notice = Notice(text: error.localizedDescription) }
+    }
+  }
+  func unloadModel() {
+    session.stop()
+    Task { await LocalServer.shared.stop() }
+  }
+
+  // MARK: Starting with the Mac
+
+  var opensAtLogin: Bool {
+    get { SMAppService.mainApp.status == .enabled }
+    set {
+      objectWillChange.send()
+      do { try newValue ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() } catch {
+        notice = Notice(text: "macOS did not change the login setting: \(error.localizedDescription)")
+      }
+    }
+  }
+  func checkPermissions() { missing = .now }
+}
+
+/// Settings, the log, notes and the welcome window.
+@MainActor final class Windows: NSObject, NSWindowDelegate {
+  private var open: [String: NSWindow] = [:]
+  private weak var model: AppModel?
+  var hasOpenWindow: Bool { open.values.contains(where: \.isVisible) }
+
+  func showSettings(_ model: AppModel, page: SettingsPage? = nil) {
+    if let page { UserDefaults.standard.set(page.rawValue, forKey: SettingsPage.key) }
+    show("settings", "OpenDive Settings", CGSize(width: 760, height: 600), model) { SettingsView(app: model) }
+  }
+  func showLog(_ model: AppModel) {
+    show("log", "Session Log", CGSize(width: 860, height: 620), model) { LogView(app: model) }
+  }
+  func showNotes(_ model: AppModel) {
+    show("notes", "Tasks and Memory", CGSize(width: 820, height: 580), model) { NotesView(app: model) }
+  }
+  func showWelcome(_ model: AppModel) {
+    show("welcome", "Welcome to OpenDive", CGSize(width: 640, height: 560), model, resizes: false) { WelcomeView(app: model) }
+  }
+  func closeWelcome() { open["welcome"]?.close() }
+
+  private func show(_ id: String, _ title: String, _ size: CGSize, _ model: AppModel, resizes: Bool = true, @ViewBuilder _ content: () -> some View) {
+    self.model = model
+    let window =
+      open[id]
+      ?? {
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if resizes { style.insert(.resizable) }
+        let window = NSWindow(
+          contentRect: CGRect(origin: .zero, size: size), styleMask: style,
+          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = title
+        window.delegate = self
+        let host = NSHostingController(rootView: AnyView(content()))
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setContentSize(size)
+        window.center()
+        if resizes { window.setFrameAutosaveName("OpenDive " + id) }
+        open[id] = window
+        return window
+      }()
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+  }
+  func windowWillClose(_ notification: Notification) {
+    guard let id = open.first(where: { $0.value === notification.object as? NSWindow })?.key else { return }
+    open[id] = nil
+    if open.isEmpty, model?.preferences.showsInDock != true { NSApp.setActivationPolicy(.accessory) }
+  }
+}

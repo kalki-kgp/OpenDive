@@ -1,0 +1,346 @@
+import AppKit
+import SwiftUI
+
+/// Carries out the session's steps on this Mac.
+@MainActor final class Runner: Hands, ObservableObject {
+  let desktop = Desktop()
+  let feed = ScreenFeed()
+  let watch = InputWatch()
+  let surfaces = Surfaces()
+  var preferences: Preferences
+  @Published private(set) var display: DisplayInfo?
+  /// A step waiting for the user to allow it.
+  @Published private(set) var stopped: SafetyStop?
+  @Published private(set) var isChecking = false
+  /// Where the composer is, so steps can go through it.
+  var ownWindows: () -> [NSWindow] = { [] }
+  var request: () -> String = { "" }
+
+  /// True while the user is writing in the composer. Steps wait, since they may change the plan.
+  var isComposing: () -> Bool = { false }
+  /// Where the pointer flies out from.
+  var home: () -> CGPoint? = { nil }
+  let pointer = AgentPointer()
+
+  private var answer: CheckedContinuation<Bool, Never>?
+  private var chosen: CGDirectDisplayID?
+  private var splitting: Task<Void, Never>?
+  private var recordingNow: RecordingSettings?
+  private var skipPause = false
+  private var lastUserInput = 0.0
+
+  init(_ preferences: Preferences) {
+    self.preferences = preferences
+    watch.onTab = { [weak self] in
+      guard let self else { return false }
+      return MainActor.assumeIsolatedOrAsync { self.skipPending() }
+    }
+    feed.onFailure = { text in Log.shared.add(.problem, text) }
+  }
+
+  // MARK: Getting ready
+
+  struct Missing: Equatable {
+    var screen: Bool
+    var control: Bool
+    var any: Bool { screen || control }
+    static var now: Missing { Missing(screen: !ScreenFeed.allowed, control: !AXIsProcessTrusted()) }
+  }
+
+  func prepare() async throws {
+    let missing = Missing.now
+    if missing.screen { throw Problem("Allow OpenDive to see the screen in System Settings, Privacy & Security, Screen & System Audio Recording.") }
+    if missing.control { throw Problem("Allow OpenDive to use the Mac in System Settings, Privacy & Security, Accessibility.") }
+    watch.quiet = preferences.quiet
+    guard watch.start() else { throw Problem("OpenDive can't tell when you use the mouse or keyboard. Turn its Accessibility permission off and on again.") }
+    await desktop.configure(preferences.desktop, layout: .current())
+    let recording = preferences.recording.saves ? preferences.recording : nil
+    if !feed.isRunning || feed.settings != preferences.video || recording != recordingNow {
+      let all = DisplayInfo.all()
+      let at = CGEvent(source: nil)?.location ?? .zero
+      let old = chosen ?? (feed.isRunning ? display?.id : nil)
+      guard let target = all.first(where: { $0.id == old }) ?? all.first(where: { $0.bounds.contains(at) }) ?? all.first
+      else { throw Problem("No display is connected.") }
+      try await show(target)
+    }
+  }
+  /// Picks the display to work on. Nil follows the pointer.
+  func choose(_ target: DisplayInfo?) {
+    chosen = target?.id
+    display = target
+    Task { await feed.stop() }
+  }
+  private func show(_ target: DisplayInfo) async throws {
+    recordingNow = preferences.recording.saves ? preferences.recording : nil
+    try await feed.start(target, preferences.video, recording: recordingNow)
+    display = target
+    splitting?.cancel()
+    guard let options = recordingNow, options.splitMinutes > 0 else { return }
+    splitting = Task {
+      while true {
+        try? await Task.sleep(for: .seconds(options.splitMinutes * 60))
+        if Task.isCancelled { return }
+        do { try feed.splitRecording(options) } catch { Log.shared.add(.problem, "Recording: \(error.localizedDescription)") }
+      }
+    }
+  }
+  /// Stops watching the screen and the input devices, between requests or on quit.
+  func rest(now: Bool = false) async {
+    splitting?.cancel()
+    await feed.stop()
+    watch.stop()
+    pointer.hide()
+  }
+
+  // MARK: Looking
+
+  func look(after time: Double?) async throws -> Look {
+    try await prepare()
+    guard let connection = preferences.connection, let display else { throw Problem("Add a model in Settings first.") }
+    var newest: Frame?
+    if let time {
+      newest = try await feed.settled(after: time)
+    } else {
+      // The first picture takes a moment after the feed starts.
+      for _ in 0..<60 where newest == nil {
+        newest = feed.latest()
+        if newest == nil { try await Task.sleep(for: .milliseconds(50)) }
+      }
+    }
+    guard let newest else { throw Problem("No picture of the screen arrived. Try again.") }
+    let frames = feed.story(count: max(1, connection.frames), window: 4)
+    var look = Look(
+      frames: frames.isEmpty ? [newest] : frames,
+      space: PictureSpace(display: display.bounds, picture: newest.size, coordinates: connection.coordinates))
+    let others = DisplayInfo.all().filter { $0.id != display.id }
+    if preferences.video.showsOtherDisplays, connection.kind != .local {
+      for other in others { if let picture = await ScreenFeed.thumbnail(of: other) { look.thumbnails.append(picture) } }
+    }
+    look.facts = await facts(look.space, display, others)
+    return look
+  }
+  private func facts(_ space: PictureSpace, _ display: DisplayInfo, _ others: [DisplayInfo]) async -> String {
+    var lines: [String] = []
+    let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing"
+    let pointer = await desktop.pointer
+    var place = "on another display"
+    if display.bounds.contains(pointer) {
+      let spot = space.spot(pointer)
+      place = "at \(Int(spot.x)),\(Int(spot.y))"
+    }
+    lines.append("In front: \(front). Pointer \(place). Time: \(Date.now.formatted(date: .abbreviated, time: .shortened)).")
+    let held = await desktop.held
+    if !held.isEmpty { lines.append("Held down: \(held.joined(separator: ", ")).") }
+    if !others.isEmpty {
+      lines.append("You see display \(display.number) (\(display.name)). Others: " + others.map { "\($0.number) (\($0.name))" }.joined(separator: ", ") + ".")
+    }
+    let drawn = surfaces.summary
+    if !drawn.isEmpty { lines.append("Drawn so far: \(drawn).") }
+    return lines.joined(separator: "\n")
+  }
+  func userActed(since time: Double) -> Bool { watch.lastTaken() > time }
+
+  // MARK: Acting
+
+  func perform(_ action: Action, in look: Look) async throws -> String {
+    try await makeRoom(for: action)
+    if action.touchesMac {
+      try await check(action, look)
+      if action.scope == .pointer || action.scope == .button { pointer.show(preferences.pointerStyle, from: home()) }
+      if preferences.showsSteps, let display { surfaces.overlay(display).step = Session.describe(action) }
+    }
+    let space = look.space
+    switch action {
+    case .move(let spot, let speed):
+      let pointer = await desktop.pointer
+      try await desktop.move(to: space.point(spot, from: pointer), speed: speed)
+    case .angle: return "This Mac's pointer can't be turned, so nothing changed."
+    case .scroll(let dy, let dx): try await desktop.scroll(dy: dy, dx: dx)
+    case .click(let button, let spot, let count):
+      let pointer = await desktop.pointer
+      let target = try spot.map { try space.point($0, from: pointer) }
+      try await through(target ?? pointer) {
+        if let target { try await self.desktop.move(to: target) }
+        self.pointer.clicked()
+        try await self.desktop.click(button, at: target, count: count)
+      }
+    case .holdButton(let button): try await desktop.hold(button)
+    case .confirm(let milliseconds, let spot):
+      let target = try space.point(spot, from: .zero)
+      try await countdown(target, milliseconds)
+      try await through(target) {
+        self.pointer.clicked()
+        try await self.desktop.click(.left, at: target, count: 1)
+      }
+    case .cancelConfirm: if let display { surfaces.overlay(display).pending = nil }
+    case .press(let chord): try await desktop.press(chord)
+    case .hold(let chord): try await desktop.hold(chord)
+    case .hotkey(let key): try await desktop.press(key)
+    case .text(let text): try await desktop.type(text)
+    case .release: await desktop.release()
+    case .sleep(let milliseconds): try await Task.sleep(for: .milliseconds(milliseconds))
+    case .wait(let time):
+      let left = min(60, time - ProcessInfo.processInfo.systemUptime)
+      if left > 0 { try await Task.sleep(for: .seconds(left)) }
+    case .open(let app): return try await AppFinder.open(app)
+    case .display(let number):
+      guard let target = DisplayInfo.all().first(where: { $0.number == number }) else { throw Problem("There is no display \(number).") }
+      try await show(target)
+      return "You now see display \(number)."
+    case .draw(let mark, let canvas):
+      let (model, place, length) = try surface(canvas, space)
+      let id = try model.board.draw(mark, { try place($0, nil) }, length)
+      surfaces.refresh()
+      return "Drawn as \(id)."
+    case .erase(let id, let canvas):
+      try surface(canvas, space).0.board.erase(id)
+      surfaces.refresh()
+    case .clear(let canvas):
+      if canvas == nil { surfaces.clearAll() } else { try surface(canvas, space).0.board.clear() }
+    case .canvas(let canvas): return try surfaces.perform(canvas)
+    case .ink(let ink):
+      let (model, place, length) = try surface(nil, space)
+      if let tool = ink.tool, preferences.disabledTools.contains(tool.rawValue) { throw Problem("\(tool.rawValue) is turned off in Settings.") }
+      let seconds = try model.board.apply(ink, now: ProcessInfo.processInfo.systemUptime, style: preferences.drawing, place, length)
+      surfaces.refresh()
+      try await Task.sleep(for: .seconds(seconds))
+    default: break
+    }
+    return ""
+  }
+  func letGo() async {
+    await desktop.release()
+    if let display { surfaces.rest(display) }
+    pointer.hide()
+    settle(false)
+  }
+
+  /// The board to draw on, with how positions and lengths land on it.
+  private func surface(_ canvas: String?, _ space: PictureSpace) throws
+    -> (OverlayModel, (Spot, CGPoint?) throws -> CGPoint, (Double) -> Double)
+  {
+    var area = space
+    let model: OverlayModel
+    if let canvas {
+      model = try surfaces.canvas(canvas)
+      area.display = CGRect(origin: .zero, size: Surfaces.canvasSize)
+    } else {
+      guard let display else { throw Problem("No display is being watched.") }
+      model = surfaces.overlay(display)
+      area.display = CGRect(origin: .zero, size: space.display.size)
+    }
+    return (model, { spot, last in try area.point(spot, from: last ?? .zero) }, { area.length($0) })
+  }
+
+  /// Waits for the user to finish what they're doing, then takes focus out of OpenDive's own field.
+  private func makeRoom(for action: Action) async throws {
+    while true {
+      let wait = isComposing() && action.scope != .passive ? 0.1 : watch.wait(for: action.scope)
+      if wait <= 0 { break }
+      try await Task.sleep(for: .seconds(wait))
+    }
+    guard action.scope == .keyboard, let key = NSApp.keyWindow, ownWindows().contains(key) else { return }
+    (key as? ComposerPanel)?.giveUpFocus()
+    try await Task.sleep(for: .milliseconds(60))
+  }
+  /// Lets a click pass through OpenDive's own windows to what's underneath.
+  private func through(_ point: CGPoint, _ click: () async throws -> Void) async throws {
+    let flipped = Surfaces.flipped(CGRect(origin: point, size: .zero)).origin
+    let covering = preferences.video.showsOpenDive ? [] : ownWindows().filter { $0.isVisible && $0.frame.insetBy(dx: -4, dy: -4).contains(flipped) && !$0.ignoresMouseEvents }
+    for window in covering { window.ignoresMouseEvents = true }
+    defer { for window in covering { window.ignoresMouseEvents = false } }
+    if !covering.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+    try await click()
+    if !covering.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+  }
+
+  // MARK: The pause before a click
+
+  private func countdown(_ point: CGPoint, _ milliseconds: Double) async throws {
+    guard let display else { return }
+    let model = surfaces.overlay(display)
+    skipPause = false
+    let local = CGPoint(x: point.x - display.bounds.minX, y: point.y - display.bounds.minY)
+    model.pending = PendingClick(at: local, text: "Clicking here", began: ProcessInfo.processInfo.systemUptime, duration: milliseconds / 1000)
+    defer { model.pending = nil }
+    let end = ContinuousClock.now + .milliseconds(milliseconds)
+    while ContinuousClock.now < end, !skipPause {
+      try await Task.sleep(for: .milliseconds(20))
+      if model.pending == nil { throw Problem("The click was cancelled.") }
+    }
+  }
+  private func skipPending() -> Bool {
+    guard let display, surfaces.overlay(display).pending != nil else { return false }
+    skipPause = true
+    return true
+  }
+
+  // MARK: Safety
+
+  private func check(_ action: Action, _ look: Look) async throws {
+    guard preferences.safety != .off else { return }
+    var point: CGPoint?
+    switch action {
+    case .click(_, let spot, _):
+      let pointer = await desktop.pointer
+      point = try spot.map { try look.space.point($0, from: pointer) } ?? pointer
+    case .confirm(_, let spot): point = try look.space.point(spot, from: .zero)
+    case .text, .press: break
+    default: return
+    }
+    let target = point
+    let found = await Task.detached { RiskRules.target(at: target) }.value
+    guard var reason = RiskRules.reason(action, target: found) else { return }
+    let step = Session.describe(action)
+    Log.shared.add(.safety, "Checking \(step): \(reason)")
+    if preferences.safety == .review {
+      isChecking = true
+      defer { isChecking = false }
+      do {
+        guard let blocked = try await review(step, reason, look) else {
+          Log.shared.add(.safety, "Allowed \(step)")
+          return
+        }
+        reason = blocked
+      } catch is CancellationError { throw CancellationError() } catch {
+        reason = "The check could not run. \(error.localizedDescription)"
+      }
+    }
+    isChecking = false
+    let allowed = await withTaskCancellationHandler {
+      await withCheckedContinuation { answer in
+        self.answer = answer
+        stopped = SafetyStop(step: step, reason: reason)
+      }
+    } onCancel: {
+      Task { @MainActor in self.settle(false) }
+    }
+    try Task.checkCancellation()
+    Log.shared.add(.safety, allowed ? "The user allowed \(step)" : "The user refused \(step)")
+    guard allowed else { throw Problem("The person did not allow this step. Do not try it another way. Ask them with say.") }
+  }
+  func settle(_ allowed: Bool) {
+    stopped = nil
+    answer?.resume(returning: allowed)
+    answer = nil
+  }
+  private func review(_ step: String, _ reason: String, _ look: Look) async throws -> String? {
+    guard let connection = preferences.connections.first(where: { $0.id == preferences.reviewer }) ?? preferences.connection
+    else { return "No model is set up to check steps." }
+    let question = SafetyReview.question(request: request(), step: step, reason: reason)
+    let pictures = look.frames.last.map { [$0.jpeg] } ?? []
+    var reply = ""
+    for try await event in try await connection.engine().reply(
+      to: EngineRequest(system: SafetyReview.instructions, turns: [Turn(role: .user, text: question, pictures: pictures)]))
+    { if case .text(let text) = event { reply += text } }
+    return SafetyReview.verdict(reply)
+  }
+}
+
+extension MainActor {
+  /// Runs on the main actor from another thread and waits for the result.
+  static func assumeIsolatedOrAsync<T: Sendable>(_ body: @MainActor () -> T) -> T {
+    if Thread.isMainThread { return MainActor.assumeIsolated(body) }
+    return DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
+  }
+}
