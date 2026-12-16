@@ -68,6 +68,17 @@ func testScreen() async throws {
   board.clear()
   expect(board.isEmpty, "clear")
 
+  // Drawings stay with the window they were made on
+  try draw("box 100,100,200,200 red id a")
+  try draw("box 500,500,600,600 red id b")
+  board.attach { $0.x < 300 ? 7 : nil }
+  expectEqual(board.owners, [7: CGPoint(x: 150, y: 150)], "only one is on a window")
+  board.shift(7, by: CGVector(dx: 10, dy: -20))
+  expectEqual(board.marks.map(\.points[0]), [CGPoint(x: 110, y: 80), CGPoint(x: 500, y: 500)], "only that one moves")
+  board.hidden = [7]
+  expectEqual(board.marks.map { board.shows($0.owner) }, [false, true], "and hides with its window")
+  board.clear()
+
   // Every kind of drawing renders
   for line in ["box 20,20,160,90 red", "fill 180,20,300,90 yellow", "circle 360,55,34 green", "arc 440,55,34,0,250 pink",
     "line 20,120,300,120 white width 6", "polyline 320,120 360,100 400,130 460,105 orange",

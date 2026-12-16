@@ -95,6 +95,10 @@ struct SettingsView: View {
       Toggle("Let the model see OpenDive itself", isOn: $app.preferences.video.showsOpenDive)
     }
     Section {
+      Toggle("Let the model follow speech the Mac plays", isOn: $app.preferences.video.hearsMac)
+      if app.preferences.video.hearsMac { Number("Seconds to include", $app.preferences.video.heardSeconds, 10...300) }
+    } footer: { Text("Videos and calls become text on this Mac. The text goes to the model along with the picture.") }
+    Section {
       ForEach(Array(app.preferences.hiddenApps).sorted(), id: \.self) { id in
         HStack {
           Text(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id)

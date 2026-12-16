@@ -165,7 +165,7 @@ struct Look {
     var message = "REQUEST: \(new)"
     var acted: Double?
     var results: [String] = []
-    var lastSteps: [String] = []
+    var tried: [(picture: [UInt8], steps: [String])] = []
     var stuck = 0
     var checking = false
     var lastSignature: [UInt8] = []
@@ -196,15 +196,16 @@ struct Look {
         // Only words, so the person has their answer.
         return try complete(nil)
       }
-      if reply.steps == lastSteps, !reply.steps.isEmpty { stuck += 1 }
-      lastSteps = reply.steps
-      guard stuck < 6 else { throw Problem("OpenDive kept trying the same thing without any change, so it stopped.") }
+      // Doing the same from the same screen again means going in circles, even with other steps in between.
+      let before = tried.filter { $0.steps == reply.steps && Frame.change($0.picture, picture) < 0.01 }.count
+      if !reply.steps.isEmpty { tried.append((picture, reply.steps)) }
+      guard stuck < 6, before < 3 else { throw Problem("OpenDive kept trying the same thing without getting further, so it stopped.") }
 
       let spent = cost - costBefore
       if preferences.costLimit > 0, spent >= preferences.costLimit {
         throw Problem("This job has cost \(spent.formatted(.currency(code: "USD").precision(.fractionLength(2)))), your limit for one job. Say “continue” to carry on.")
       }
-      message = Self.report(results, checking: reply.done != nil, stuck: stuck, left: preferences.maxSteps - step)
+      message = Self.report(results, checking: reply.done != nil, stuck: stuck, circles: before, left: preferences.maxSteps - step)
       if startNewWindow || contextUsed * 100 > connection.contextWindow * preferences.contextLimit {
         try renewWindow(connection)
       }
@@ -212,10 +213,13 @@ struct Look {
     throw Problem("That took more than \(preferences.maxSteps) rounds, so OpenDive stopped. Say “continue” to carry on.")
   }
 
-  static func report(_ results: [String], checking: Bool, stuck: Int, left: Int) -> String {
+  static func report(_ results: [String], checking: Bool, stuck: Int, circles: Int = 0, left: Int) -> String {
     var lines = ["RESULTS"] + (results.isEmpty ? ["(no commands were read)"] : results)
     if checking { lines.append("Check the new picture. If the request is finished, reply with done. If not, carry on.") }
     if stuck >= 2 { lines.append("The screen is not changing. Try a different way, or ask the person with say.") }
+    if circles > 0 {
+      lines.append("You have now done exactly these steps from this same screen \(circles + 1) times, and it did not finish the job. Something in them is wrong or missing. Read the screen and do it differently.")
+    }
     if left <= 5 { lines.append("Only \(left) rounds are left.") }
     return lines.joined(separator: "\n")
   }
@@ -250,6 +254,8 @@ struct Look {
     var wantsAnswer = false
     var problems = 0
     var acted: Double?
+    /// An app was opened, so positions in this picture no longer mean anything.
+    var isOutOfDate = false
   }
 
   private func ask(_ engine: any Engine, _ connection: Connection, _ look: Look, message: String, mine: Int) async throws -> Reply {
@@ -418,6 +424,9 @@ struct Look {
         if action.touchesMac, let picture = look.frames.last, reply.acted == nil, hands.userActed(since: picture.time) {
           throw Problem("The person used the Mac after this picture was taken, so it is out of date. Look again.")
         }
+        if reply.isOutOfDate, action.usesPicture {
+          throw Problem("You opened something after this picture was taken, so its positions no longer fit. Look at the new picture first, or use names.")
+        }
         if case .moreText = action {
           _ = try await hands.perform(action, in: look)
           try check(mine)
@@ -432,7 +441,11 @@ struct Look {
           reply.touched = true
           reply.acted = ProcessInfo.processInfo.systemUptime
         }
-        if case .sleep = action { reply.wantsAnswer = true }
+        switch action {
+        case .open, .display: reply.isOutOfDate = true
+        case .sleep: reply.wantsAnswer = true
+        default: break
+        }
         if case .wait = action { reply.wantsAnswer = true }
         reply.results.append("ok: \(name)\(result.isEmpty ? "" : ". \(result)")")
         if !result.isEmpty { Log.shared.add(.result, result) }

@@ -143,22 +143,12 @@ struct SpeechRequest: Equatable {
     meter.reset()
   }
 
-  private func locale() async throws -> Locale {
-    guard SpeechTranscriber.isAvailable else { throw Problem("This Mac can't turn speech into text. You can still type or dictate.") }
-    let wanted = settings.language.isEmpty ? Locale.current : Locale(identifier: settings.language)
-    if let exact = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) { return exact }
-    let all = await SpeechTranscriber.supportedLocales
-    let code = wanted.language.languageCode
-    if let same = all.first(where: { $0.language.languageCode == code }) { return same }
-    throw Problem("Speech isn't available in \(wanted.localizedString(forIdentifier: wanted.identifier) ?? wanted.identifier).")
-  }
-
   private func listen(_ mine: Int) async throws {
     guard await AVCaptureDevice.requestAccess(for: .audio) else {
       throw Problem("Allow the microphone for OpenDive in System Settings, Privacy & Security, Microphone.")
     }
     let transcriber = SpeechTranscriber(
-      locale: try await locale(), transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+      locale: try await Speech.locale(settings.language), transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
       attributeOptions: [])
     if let download = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
       Log.shared.add(.voice, "Downloading the speech model")
@@ -288,5 +278,14 @@ private final class MicrophoneFeed: @unchecked Sendable {
 }
 
 enum Speech {
+  /// The language to listen for: the one asked for, or the Mac's own when that's empty.
+  static func locale(_ language: String) async throws -> Locale {
+    guard SpeechTranscriber.isAvailable else { throw Problem("This Mac can't turn speech into text. You can still type or dictate.") }
+    let wanted = language.isEmpty ? Locale.current : Locale(identifier: language)
+    if let exact = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) { return exact }
+    let code = wanted.language.languageCode
+    if let same = await SpeechTranscriber.supportedLocales.first(where: { $0.language.languageCode == code }) { return same }
+    throw Problem("Speech isn't available in \(wanted.localizedString(forIdentifier: wanted.identifier) ?? wanted.identifier).")
+  }
   static func languages() async -> [Locale] { await SpeechTranscriber.supportedLocales.sorted { $0.identifier < $1.identifier } }
 }

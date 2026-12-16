@@ -11,6 +11,9 @@ struct VideoSettings: Codable, Equatable {
   /// How often a frame is kept for the model.
   var modelRate = 3.0
   var quality = 0.7
+  /// Turn speech the Mac plays into text for the model, and how much of it to give, in seconds.
+  var hearsMac = false
+  var heardSeconds = 60.0
   /// Let the model see OpenDive's own windows and drawings.
   var showsOpenDive = false
   var showsPointer = true
@@ -76,6 +79,8 @@ struct DisplayInfo: Equatable, Identifiable, Sendable {
 /// A live picture of one display. Frames stay in memory only, and only the last few seconds.
 final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private let queue = DispatchQueue(label: "OpenDive screen", qos: .userInitiated)
+  private let soundQueue = DispatchQueue(label: "OpenDive sound", qos: .userInitiated)
+  let sound = MacSound()
   private let lock = NSLock()
   private let pictures = CIContext(options: [.cacheIntermediates: false])
   private var stream: SCStream?
@@ -116,10 +121,11 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     config.showsCursor = settings.showsPointer
     config.queueDepth = 5
     config.captureMicrophone = options?.includesMicrophone == true
-    config.capturesAudio = options?.includesSound == true
-    config.excludesCurrentProcessAudio = false
+    config.capturesAudio = options?.includesSound == true || settings.hearsMac
+    config.excludesCurrentProcessAudio = settings.hearsMac
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+    if settings.hearsMac { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: soundQueue) }
     if let options { recording = try record(stream, options) }
     try await stream.startCapture()
     lock.withLock {
@@ -187,6 +193,7 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
       return stream
     }
     try? await old?.stopCapture()
+    sound.stop()
     finishFile()
   }
 
@@ -199,6 +206,10 @@ final class ScreenFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
   // MARK: Frames
 
   func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+    if type == .audio {
+      if sample.isValid { sound.take(sample) }
+      return
+    }
     guard type == .screen, sample.isValid,
       let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
       let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw)

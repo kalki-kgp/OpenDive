@@ -9,6 +9,8 @@ extension Color {
 struct BoardView: View {
   let board: Board
   var still = false
+  /// On a display, panels are windows of their own, so they can be dragged and closed.
+  var drawsPanels = true
   private var ends: Double {
     max(
       board.strokes.map { $0.began + $0.duration }.max() ?? 0,
@@ -20,12 +22,12 @@ struct BoardView: View {
       let now = still ? .infinity : ProcessInfo.processInfo.systemUptime
       ZStack(alignment: .topLeading) {
         // Glass panels are views, not paint, so they sit under the canvas.
-        ForEach(board.marks.filter { $0.mark.kind == .platter }) { PlatterView(placed: $0) }
+        if drawsPanels { ForEach(board.marks.filter { $0.mark.kind == .platter }) { PlatterView(placed: $0).offset(x: $0.points[0].x, y: $0.points[0].y) } }
         Canvas { context, _ in
           context.addFilter(.shadow(color: .black.opacity(0.35), radius: 2))
-          for placed in board.marks where placed.mark.kind != .platter { Self.draw(placed, in: &context) }
-          for stroke in board.strokes { Self.draw(stroke, at: now, in: &context) }
-          for item in board.writing { Self.draw(item, at: now, in: &context) }
+          for placed in board.marks where placed.mark.kind != .platter && board.shows(placed.owner) { Self.draw(placed, in: &context) }
+          for stroke in board.strokes where board.shows(stroke.owner) { Self.draw(stroke, at: now, in: &context) }
+          for item in board.writing where board.shows(item.owner) { Self.draw(item, at: now, in: &context) }
           if board.selection.count > 2 {
             var path = Path()
             path.addLines(board.selection)
@@ -99,15 +101,20 @@ struct BoardView: View {
 /// A glass panel with optional text.
 private struct PlatterView: View {
   let placed: Board.Placed
+  var close: (() -> Void)?
+  @State private var isHovered = false
   var body: some View {
     let (a, b) = (placed.points[0], placed.points[1])
     let shape = RoundedRectangle(cornerRadius: placed.corner, style: .continuous)
     Text(placed.mark.text)
       .font(.system(size: placed.fontSize, weight: placed.mark.emphasized ? .semibold : .regular))
-      .padding(14)
+      .minimumScaleFactor(0.5).padding(14)
       .frame(width: b.x - a.x, height: b.y - a.y, alignment: .topLeading)
       .glassEffect(placed.mark.color.map { .regular.tint(Color($0).opacity(0.5)) } ?? .regular, in: shape)
-      .offset(x: a.x, y: a.y)
+      .overlay(alignment: .topTrailing) {
+        if let close, isHovered { RoundButton("xmark", "Close", size: 22, action: close).padding(8).transition(.opacity) }
+      }
+      .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { isHovered = inside } }
   }
 }
 
@@ -130,7 +137,7 @@ private struct OverlayView: View {
   @ObservedObject var model: OverlayModel
   var body: some View {
     ZStack(alignment: .topLeading) {
-      BoardView(board: model.board)
+      BoardView(board: model.board, drawsPanels: false)
       if let pending = model.pending { PendingClickView(pending: pending) }
       if !model.step.isEmpty {
         Text(model.step).font(.title3.monospaced()).lineLimit(1).padding(.horizontal, 18).padding(.vertical, 10)
@@ -166,6 +173,10 @@ private struct PendingClickView: View {
 /// One clear window over each display, plus the named canvas windows.
 @MainActor final class Surfaces: NSObject, NSWindowDelegate {
   private var overlays: [CGDirectDisplayID: (panel: NSPanel, model: OverlayModel, close: NSPanel)] = [:]
+  /// Glass panels, by display and name.
+  private var platters: [String: (panel: NSPanel, display: CGDirectDisplayID, id: String)] = [:]
+  private var follower: Timer?
+  private var frames: [UInt32: CGRect] = [:]
   private var canvases: [String: (window: NSWindow, model: OverlayModel, title: String)] = [:]
   static let canvasSize = CGSize(width: 800, height: 560)
 
@@ -191,15 +202,110 @@ private struct PendingClickView: View {
     guard let model = overlays[display.id]?.model else { return }
     (model.pending, model.step) = (nil, "")
   }
-  /// Shows the clear button only while there is something to clear.
+  /// Call after anything drawn on a display has changed.
   func refresh() {
-    for item in overlays.values {
+    let windows = Self.windowsInOrder()
+    for (id, item) in overlays {
+      let bounds = CGDisplayBounds(id)
+      item.model.board.attach { point in
+        // Nothing to follow in the menu bar.
+        guard point.y > 40 else { return nil }
+        return windows.first { $0.frame.contains(CGPoint(x: point.x + bounds.minX, y: point.y + bounds.minY)) }?.id
+      }
       if item.model.board.isEmpty { item.close.orderOut(nil) } else { item.close.orderFrontRegardless() }
     }
+    syncPlatters()
+    follow(windows)
+    let owned = overlays.values.contains { !$0.model.board.owners.isEmpty }
+    if owned, follower == nil {
+      let timer = Timer(timeInterval: 1 / 20, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.follow(Self.windowsInOrder()) }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      follower = timer
+    } else if !owned {
+      follower?.invalidate()
+      (follower, frames) = (nil, [:])
+    }
+  }
+
+  /// Other apps' ordinary windows, front to back.
+  private static func windowsInOrder() -> [(id: UInt32, frame: CGRect)] {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+    return list.compactMap { window in
+      guard window[kCGWindowLayer] as? Int == 0, (window[kCGWindowOwnerPID] as? pid_t) != ProcessInfo.processInfo.processIdentifier,
+        (window[kCGWindowAlpha] as? Double ?? 1) > 0.05, let id = window[kCGWindowNumber] as? UInt32,
+        let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds)
+      else { return nil }
+      return (id, frame)
+    }
+  }
+  /// Moves drawings along with the windows they're on, and hides them with it.
+  private func follow(_ windows: [(id: UInt32, frame: CGRect)]) {
+    var seen: [UInt32: CGRect] = [:]
+    for (display, item) in overlays {
+      let bounds = CGDisplayBounds(display)
+      var board = item.model.board
+      for id in board.owners.keys {
+        guard let place = windows.firstIndex(where: { $0.id == id }) else {
+          board.hidden.insert(id)
+          seen[id] = frames[id]
+          continue
+        }
+        let frame = windows[place].frame
+        if let old = frames[id], old.origin != frame.origin {
+          board.shift(id, by: CGVector(dx: frame.minX - old.minX, dy: frame.minY - old.minY))
+        }
+        seen[id] = frame
+        // Another window in front of the drawing covers it too.
+        let middle = board.owners[id].map { CGPoint(x: $0.x + bounds.minX, y: $0.y + bounds.minY) } ?? .zero
+        if windows[..<place].contains(where: { $0.frame.contains(middle) }) { board.hidden.insert(id) } else { board.hidden.remove(id) }
+      }
+      if board != item.model.board {
+        item.model.board = board
+        syncPlatters()
+      }
+    }
+    frames = seen
+  }
+  private func syncPlatters() {
+    var wanted = Set<String>()
+    for (display, item) in overlays {
+      let bounds = CGDisplayBounds(display)
+      for placed in item.model.board.marks where placed.mark.kind == .platter && item.model.board.shows(placed.owner) {
+        let key = "\(display)/\(placed.id)"
+        wanted.insert(key)
+        let (a, b) = (placed.points[0], placed.points[1])
+        let frame = Self.flipped(CGRect(x: a.x + bounds.minX, y: a.y + bounds.minY, width: b.x - a.x, height: b.y - a.y))
+        let view = PlatterView(placed: placed) { [weak self] in
+          try? item.model.board.erase(placed.id)
+          self?.refresh()
+        }
+        if let old = platters[key]?.panel {
+          (old.contentView as? NSHostingView<PlatterView>)?.rootView = view
+          if old.frame != frame { old.setFrame(frame, display: true) }
+          continue
+        }
+        let panel = Self.panel(frame)
+        panel.isMovableByWindowBackground = true
+        panel.contentView = NSHostingView(rootView: view)
+        platters[key] = (panel, display, placed.id)
+        panel.delegate = self
+        panel.orderFrontRegardless()
+      }
+    }
+    for key in platters.keys where !wanted.contains(key) { platters.removeValue(forKey: key)?.panel.close() }
+  }
+  func windowDidMove(_ notification: Notification) {
+    guard let panel = notification.object as? NSPanel, NSEvent.pressedMouseButtons & 1 == 1,
+      let found = platters.values.first(where: { $0.panel === panel }), let model = overlays[found.display]?.model
+    else { return }
+    let (top, bounds) = (Self.flipped(panel.frame), CGDisplayBounds(found.display))
+    model.board.place(found.id, at: CGPoint(x: top.minX - bounds.minX, y: top.minY - bounds.minY))
   }
   /// The windows the model should see in its pictures.
   var drawingWindows: Set<CGWindowID> {
-    Set((overlays.values.map { $0.panel as NSWindow } + canvases.values.map(\.window)).map { CGWindowID($0.windowNumber) })
+    Set((overlays.values.map { $0.panel as NSWindow } + platters.values.map { $0.panel as NSWindow } + canvases.values.map(\.window)).map { CGWindowID($0.windowNumber) })
   }
   func clearAll() {
     for item in overlays.values {

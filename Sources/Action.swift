@@ -134,6 +134,13 @@ enum Action: Equatable {
     default: false
     }
   }
+  /// Uses a position taken from the picture, rather than a name or the pointer's own place.
+  var usesPicture: Bool {
+    switch self {
+    case .move(let spot, _), .click(_, let spot?, _), .confirm(_, let spot): spot.name == nil && !spot.isRelative
+    default: false
+    }
+  }
   /// Whether the action changes something outside OpenDive.
   var touchesMac: Bool { scope == .pointer || scope == .button || scope == .keyboard }
 }

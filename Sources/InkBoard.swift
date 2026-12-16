@@ -3,6 +3,11 @@ import Foundation
 
 /// Drawings on one display or in one canvas window. Positions are points in that surface.
 struct Board: Equatable {
+  /// What a drawing was made on. It moves along with that window, and hides when the window does.
+  enum Owner: Equatable {
+    case undecided, screen
+    case window(UInt32)
+  }
   struct Placed: Equatable, Identifiable {
     var id: String
     var mark: Mark
@@ -11,6 +16,7 @@ struct Board: Equatable {
     var width: Double
     var corner: Double
     var fontSize: Double
+    var owner = Owner.undecided
   }
   struct Stroke: Equatable, Identifiable {
     var id: Int
@@ -20,6 +26,7 @@ struct Board: Equatable {
     /// When drawing started and how long it takes, for showing it being drawn.
     var began: Double
     var duration: Double
+    var owner = Owner.undecided
   }
   struct Writing: Equatable, Identifiable {
     var id: Int
@@ -29,6 +36,7 @@ struct Board: Equatable {
     var size: Double
     var background: Tint?
     var began: Double
+    var owner = Owner.undecided
   }
   /// What each tool remembers between commands.
   struct Tool: Equatable {
@@ -43,6 +51,8 @@ struct Board: Equatable {
   private(set) var strokes: [Stroke] = []
   private(set) var writing: [Writing] = []
   private(set) var selection: [CGPoint] = []
+  /// Windows that can't be seen right now. What's drawn on them isn't shown either.
+  var hidden: Set<UInt32> = []
   private var tools: [InkTool: Tool] = [:]
   private var background: Tint? = Tint("black")
   private var clipboard: [Stroke] = []
@@ -56,6 +66,41 @@ struct Board: Equatable {
     let kept = clipboard
     self = Board()
     clipboard = kept
+  }
+
+  // MARK: Windows underneath
+
+  func shows(_ owner: Owner) -> Bool { if case .window(let id) = owner { !hidden.contains(id) } else { true } }
+  /// Decides what each new drawing belongs to, from its middle.
+  mutating func attach(_ find: (CGPoint) -> UInt32?) {
+    func owner(_ points: [CGPoint]) -> Owner {
+      let box = Self.bounds(points)
+      return find(CGPoint(x: box.midX, y: box.midY)).map(Owner.window) ?? .screen
+    }
+    for i in marks.indices where marks[i].owner == .undecided { marks[i].owner = owner(marks[i].points) }
+    for i in strokes.indices where strokes[i].owner == .undecided { strokes[i].owner = owner(strokes[i].points) }
+    for i in writing.indices where writing[i].owner == .undecided { writing[i].owner = owner([writing[i].at]) }
+  }
+  /// The middle of everything drawn on each window.
+  var owners: [UInt32: CGPoint] {
+    var boxes: [UInt32: CGRect] = [:]
+    let all = marks.map { ($0.owner, $0.points) } + strokes.map { ($0.owner, $0.points) } + writing.map { ($0.owner, [$0.at]) }
+    for (owner, points) in all {
+      if case .window(let id) = owner { boxes[id] = (boxes[id] ?? .null).union(Self.bounds(points)) }
+    }
+    return boxes.mapValues { CGPoint(x: $0.midX, y: $0.midY) }
+  }
+  mutating func shift(_ window: UInt32, by move: CGVector) {
+    func moved(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + move.dx, y: p.y + move.dy) }
+    for i in marks.indices where marks[i].owner == .window(window) { marks[i].points = marks[i].points.map(moved) }
+    for i in strokes.indices where strokes[i].owner == .window(window) { strokes[i].points = strokes[i].points.map(moved) }
+    for i in writing.indices where writing[i].owner == .window(window) { writing[i].at = moved(writing[i].at) }
+  }
+  /// Puts a panel where the user dragged it. From then on it stays there.
+  mutating func place(_ id: String, at origin: CGPoint) {
+    guard let i = marks.firstIndex(where: { $0.id == id }), let first = marks[i].points.first else { return }
+    marks[i].points = marks[i].points.map { CGPoint(x: $0.x + origin.x - first.x, y: $0.y + origin.y - first.y) }
+    marks[i].owner = .screen
   }
 
   // MARK: Shapes
@@ -153,7 +198,7 @@ struct Board: Equatable {
       let target = try spot.map { try place($0, nil) } ?? CGPoint(x: box.minX + 24, y: box.minY + 24)
       for var stroke in clipboard {
         stroke.points = stroke.points.map { CGPoint(x: $0.x - box.minX + target.x, y: $0.y - box.minY + target.y) }
-        (stroke.id, stroke.began, stroke.duration) = (next, now, 0)
+        (stroke.id, stroke.began, stroke.duration, stroke.owner) = (next, now, 0, .undecided)
         next += 1
         strokes.append(stroke)
       }
@@ -201,7 +246,7 @@ struct Board: Equatable {
       }
       if piece.count > 1 { pieces.append(piece) }
       for points in pieces {
-        left.append(Stroke(id: next, points: points, tint: stroke.tint, width: stroke.width, began: 0, duration: 0))
+        left.append(Stroke(id: next, points: points, tint: stroke.tint, width: stroke.width, began: 0, duration: 0, owner: stroke.owner))
         next += 1
       }
     }

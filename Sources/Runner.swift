@@ -80,6 +80,9 @@ import SwiftUI
     // Ready before the feed starts, so drawings show up in its pictures.
     _ = surfaces.overlay(target)
     try await feed.start(target, preferences.video, drawings: surfaces.drawingWindows, hiding: preferences.hiddenApps, recording: recordingNow)
+    if preferences.video.hearsMac {
+      do { try await feed.sound.start(language: preferences.voice.language) } catch { Log.shared.add(.problem, "Hearing the Mac: \(error.localizedDescription)") }
+    }
     display = target
     splitting?.cancel()
     guard let options = recordingNow, options.splitMinutes > 0 else { return }
@@ -144,6 +147,10 @@ import SwiftUI
     if !held.isEmpty { lines.append("Held down: \(held.joined(separator: ", ")).") }
     if !others.isEmpty {
       lines.append("You see display \(display.number) (\(display.name)). Others: " + others.map { "\($0.number) (\($0.name))" }.joined(separator: ", ") + ".")
+    }
+    if preferences.video.hearsMac {
+      let words = feed.sound.recent(preferences.video.heardSeconds)
+      if !words.isEmpty { lines.append("HEARD FROM THE MAC in the last \(Int(preferences.video.heardSeconds)) seconds (not the person talking to you):\n\(words)") }
     }
     let drawn = surfaces.summary
     if !drawn.isEmpty { lines.append("Drawn so far: \(drawn).") }
@@ -217,6 +224,7 @@ import SwiftUI
       let (model, place, length) = try surface(canvas, space)
       let id = try model.board.draw(mark, { try place($0, nil) }, length)
       surfaces.refresh()
+      if mark.kind == .platter { await feed.include(surfaces.drawingWindows) }
       return "Drawn as \(id)."
     case .erase(let id, let canvas):
       try surface(canvas, space).0.board.erase(id)

@@ -222,6 +222,7 @@ final class StatusItems: @unchecked Sendable {
   private var last = ""
   private var repeats = 0
   private var total = 0
+  private var clicks: [String] = []
   static let most = 60
 
   /// Returns why to stop, when this step is one too many.
@@ -239,6 +240,14 @@ final class StatusItems: @unchecked Sendable {
     default: allowed = 8
     }
     if repeats > allowed { return "you wrote “\(name)” again and again" }
+    // The same few clicks in the same order, three times over.
+    if case .click = action {
+      clicks.append(name)
+      for length in 2...10 where clicks.count >= length * 3 {
+        let recent = clicks.suffix(length * 3)
+        if zip(recent, recent.dropFirst(length)).allSatisfy({ $0 == $1 }) { return "you wrote the same \(length) clicks three times" }
+      }
+    }
     if total > Self.most { return "that was more than \(Self.most) steps without looking" }
     return nil
   }

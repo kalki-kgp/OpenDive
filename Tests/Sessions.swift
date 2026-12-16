@@ -33,13 +33,15 @@ extension Array where Element == Substring {
   var done: [Action] = []
   var looks = 0
   var still = false
+  /// The screen comes back to the same picture after this many looks.
+  var cycle = 0
   var acted = false
   var letGos = 0
   var fails: Set<String> = []
   var slow = 0.0
   func look(after time: Double?) async throws -> Look {
     looks += 1
-    let signature = [UInt8](repeating: still ? 9 : UInt8(looks * 20 % 250), count: 50)
+    let signature = [UInt8](repeating: still ? 9 : UInt8((cycle > 0 ? looks % cycle : looks) * 20 % 250), count: 50)
     let frame = Frame(id: looks, time: Double(looks), jpeg: Data([1]), size: CGSize(width: 1280, height: 800), signature: signature)
     return Look(
       frames: [frame],
@@ -141,7 +143,13 @@ extension Array where Element == Substring {
   hands.still = true
   session.submit("click until it works")
   await session.finish()
-  expect(session.problem?.contains("without any change") == true && engine.requests.count < 8, "stops when nothing changes")
+  expect(session.problem?.contains("without getting further") == true && engine.requests.count < 8, "stops when nothing changes")
+  (session, engine, hands) = try make((0..<40).map { $0 % 2 == 0 ? "click 1,1" : "click 2,2" })
+  hands.cycle = 2
+  session.submit("go back and forth")
+  await session.finish()
+  expect(session.problem?.contains("without getting further") == true && engine.requests.count <= 9, "notices going in circles")
+  expect(engine.requests.contains { $0.turns.last!.text.contains("do it differently") }, "after telling the model")
   (session, engine, hands) = try make(Array(repeating: "click 5,5", count: 40)) { $0.maxSteps = 4 }
   session.submit("click forever")
   await session.finish()
@@ -168,6 +176,15 @@ extension Array where Element == Substring {
   session.submit("something expensive")
   await session.finish()
   expect(session.problem?.contains("your limit for one job") == true, "stops at the spending limit")
+
+  (session, engine, hands) = try make([Array(repeating: "click 1,1\nclick 2,2\nclick 3,3", count: 20).joined(separator: "\n"), "done Ok."])
+  session.submit("click around")
+  await session.finish()
+  expectEqual(hands.done.count, 8, "a longer loop is cut short too")
+  (session, engine, hands) = try make(["open Notes\nclick \"New Note\"\nclick 500,500\ntext hi", "done Ok."])
+  session.submit("new note")
+  await session.finish()
+  expectEqual(hands.done.count, 2, "after opening an app, names work but old positions don't")
 
   // Drawing is checked like any other change
   (session, engine, hands) = try make(["circle 1,1,5 red\ndone Circled.", "done Circled it."])
@@ -203,6 +220,14 @@ extension Array where Element == Substring {
   expect(SpeechRequest.control("Okay, stop.") == .stop && SpeechRequest.control("stop the music") == nil, "stop means OpenDive only on its own")
   expect(SpeechRequest.isEcho("the note is saved", of: "The note is saved now."), "hears itself")
   expect(!SpeechRequest.isEcho("open my email please", of: "The note is saved now."), "but not the user")
+
+  // What the Mac plays
+  let sound = MacSound()
+  sound.heard("an old remark", final: true, at: 10)
+  sound.heard("the meeting is", final: false, at: 100)
+  sound.heard("The meeting is at four.", final: true, at: 101)
+  sound.heard("bring the", final: false, at: 103)
+  expectEqual(sound.recent(60, now: 104), "The meeting is at four. bring the", "only the last minute, with words still being said")
 
   // Safety rules
   func risk(_ line: String, _ target: RiskRules.Target? = nil) throws -> String? { RiskRules.reason(try ActionParser.parse(line), target: target) }
