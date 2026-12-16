@@ -1,0 +1,440 @@
+import Foundation
+import SwiftUI
+
+/// What the model is shown before it answers.
+struct Look {
+  var frames: [Frame] = []
+  var thumbnails: [Data] = []
+  var space: PictureSpace
+  /// Facts that are hard to read from a picture, such as which app is in front.
+  var facts = ""
+}
+
+/// What the session needs from the Mac. The tests replace it with something that touches nothing.
+@MainActor protocol Hands: AnyObject {
+  func look(after time: Double?) async throws -> Look
+  /// Runs one step and describes the result, or throws a `Problem` the model can act on.
+  func perform(_ action: Action, in look: Look) async throws -> String
+  /// True when the user has clicked or typed since the picture was taken.
+  func userActed(since time: Double) -> Bool
+  func letGo() async
+}
+
+/// Runs a request from start to finish: look, ask the model, act, look again.
+@MainActor final class Session: ObservableObject {
+  enum State: Equatable { case idle, working, paused }
+  @Published private(set) var state = State.idle
+  /// What it's doing, for the pill under the composer.
+  @Published private(set) var status = ""
+  @Published private(set) var answer = ""
+  @Published private(set) var problem: String?
+  @Published private(set) var isThinking = false
+  @Published private(set) var used = TokenUse()
+  @Published private(set) var contextUsed = 0
+  @Published private(set) var cost = 0.0
+  @Published private(set) var latency = 0.0
+
+  var preferences: Preferences
+  let store: WorkStore
+  private let hands: Hands
+  private let makeEngine: (Connection) async throws -> any Engine
+  var onSay: ((String) -> Void)?
+  var onFinish: (() -> Void)?
+
+  private var turns: [Turn] = []
+  private var window: Int?
+  private var work: Task<Void, Never>?
+  /// Goes up whenever the user says something new. Steps from an older number are dropped.
+  private var revision = 0
+  private var waiting: [String] = []
+  private(set) var request = ""
+  private var taskID: Int?
+  private var startNewWindow = false
+
+  init(_ preferences: Preferences, store: WorkStore, hands: Hands, engine: @escaping (Connection) async throws -> any Engine = { try await $0.engine() }) {
+    self.preferences = preferences
+    self.store = store
+    self.hands = hands
+    makeEngine = engine
+    store.limits = preferences.limits
+  }
+
+  // MARK: From the user
+
+  /// Starts a request, or changes course when one is already running.
+  func submit(_ text: String) {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    waiting.append(text)
+    revision += 1
+    problem = nil
+    answer = ""
+    let previous = work
+    previous?.cancel()
+    let mine = revision
+    state = .working
+    if previous == nil { status = "" }
+    work = Task {
+      // Let the step that was running finish letting go before anything new starts.
+      await previous?.value
+      guard mine == revision, !Task.isCancelled else { return }
+      await run(mine)
+    }
+  }
+  func pause() {
+    guard state == .working else { return }
+    halt(.paused)
+    if let taskID { try? store.stop(taskID, .paused) }
+    status = "Paused"
+  }
+  func resume() {
+    guard state == .paused else { return }
+    if let taskID { try? store.activate(taskID) }
+    submit("Continue what you were doing. Check the picture first: earlier steps may already have worked.")
+  }
+  func stop() {
+    guard state != .idle else { return }
+    halt(.idle)
+    if let taskID { try? store.stop(taskID, .paused) }
+    taskID = nil
+    waiting = []
+    status = ""
+    Log.shared.add(.info, "Stopped by the user")
+    onFinish?()
+  }
+  private func halt(_ new: State) {
+    revision += 1
+    work?.cancel()
+    state = new
+    isThinking = false
+    Task { await hands.letGo() }
+  }
+  /// Forgets the conversation. Tasks, files and history stay.
+  func newConversation() {
+    stop()
+    state = .idle
+    (turns, window, request, answer, problem, contextUsed) = ([], nil, "", "", nil, 0)
+  }
+  func dismissProblem() { problem = nil }
+  /// Waits for the current work to end. For the tests.
+  func finish() async { await work?.value }
+
+  // MARK: The loop
+
+  private func run(_ mine: Int) async {
+    do {
+      try await steps(mine)
+    } catch is CancellationError {
+      return
+    } catch {
+      guard mine == revision else { return }
+      problem = error.localizedDescription
+      Log.shared.add(.problem, error.localizedDescription)
+      if let taskID { try? store.stop(taskID, .paused) }
+    }
+    guard mine == revision else { return }
+    await hands.letGo()
+    work = nil
+    state = .idle
+    isThinking = false
+    status = ""
+    onFinish?()
+  }
+
+  private func steps(_ mine: Int) async throws {
+    guard let connection = preferences.connection else { throw Problem("Add a model in Settings first.") }
+    let new = waiting.joined(separator: "\n")
+    waiting = []
+    request = new
+    let log = Log.shared
+    log.startRequest()
+    log.add(.user, new)
+    let engine = try await makeEngine(connection)
+    try check(mine)
+    if window == nil { window = try store.startWindow(model: connection.name) }
+    _ = try store.record(window: window!, task: taskID, role: "user", new)
+
+    var message = "REQUEST: \(new)"
+    var acted: Double?
+    var results: [String] = []
+    var lastSteps: [String] = []
+    var stuck = 0
+    var checking = false
+    var lastSignature: [UInt8] = []
+
+    for step in 1...max(1, preferences.maxSteps) {
+      let look = try await hands.look(after: acted)
+      try check(mine)
+      // The same steps on the same picture will not start working on their own.
+      let picture = look.frames.last?.signature ?? []
+      if !results.isEmpty, Frame.change(picture, lastSignature) < 0.002 { stuck += 1 } else { stuck = 0 }
+      lastSignature = picture
+
+      let reply = try await ask(engine, connection, look, message: message, mine: mine)
+      if let id = window {
+        _ = try? store.record(window: id, task: taskID, role: "assistant", reply.text)
+      }
+      turns.append(Turn(role: .user, text: message))
+      turns.append(Turn(role: .assistant, text: reply.text))
+      acted = reply.acted
+      results = reply.results
+
+      if let end = reply.done {
+        if !(reply.touched && preferences.checksResult) || checking && !reply.touched {
+          return try complete(end)
+        }
+        checking = true
+      } else if !reply.touched, !reply.wantsAnswer, reply.problems == 0 {
+        // Only words, so the person has their answer.
+        return try complete(nil)
+      }
+      if reply.steps == lastSteps, !reply.steps.isEmpty { stuck += 1 }
+      lastSteps = reply.steps
+      guard stuck < 6 else { throw Problem("OpenDive kept trying the same thing without any change, so it stopped.") }
+
+      message = Self.report(results, checking: reply.done != nil, stuck: stuck, left: preferences.maxSteps - step)
+      if startNewWindow || contextUsed * 100 > connection.contextWindow * preferences.contextLimit {
+        try renewWindow(connection)
+      }
+    }
+    throw Problem("That took more than \(preferences.maxSteps) rounds, so OpenDive stopped. Say “continue” to carry on.")
+  }
+
+  static func report(_ results: [String], checking: Bool, stuck: Int, left: Int) -> String {
+    var lines = ["RESULTS"] + (results.isEmpty ? ["(no commands were read)"] : results)
+    if checking { lines.append("Check the new picture. If the request is finished, reply with done. If not, carry on.") }
+    if stuck >= 2 { lines.append("The screen is not changing. Try a different way, or ask the person with say.") }
+    if left <= 5 { lines.append("Only \(left) rounds are left.") }
+    return lines.joined(separator: "\n")
+  }
+
+  private func complete(_ words: String?) throws {
+    if let words {
+      if answer.isEmpty { speak(words) }
+      if let taskID { try store.stop(taskID, .success) }
+      taskID = nil
+    }
+    if answer.isEmpty, words == nil { speak("Done.") }
+  }
+  private func check(_ mine: Int) throws {
+    try Task.checkCancellation()
+    if mine != revision { throw CancellationError() }
+  }
+  private func speak(_ text: String) {
+    answer = text
+    Log.shared.add(.model, "Says: \(text)")
+    onSay?(text)
+  }
+
+  // MARK: One exchange
+
+  private struct Reply {
+    var text = ""
+    var results: [String] = []
+    var steps: [String] = []
+    var done: String??
+    var touched = false
+    /// A command asked for information, such as reading a file.
+    var wantsAnswer = false
+    var problems = 0
+    var acted: Double?
+  }
+
+  private func ask(_ engine: any Engine, _ connection: Connection, _ look: Look, message: String, mine: Int) async throws -> Reply {
+    let size = look.frames.last?.size ?? look.space.picture
+    var system = Instructions.text(for: connection, preferences, picture: size)
+    let briefing = try store.briefing()
+    if !briefing.isEmpty { system += "\n\nWHAT YOU KNOW\n" + briefing }
+    var note = look.facts.isEmpty ? message : look.facts + "\n\n" + message
+    if look.frames.count > 1 {
+      let ages = look.frames.map { String(format: "%.1fs", look.frames.last!.time - $0.time) }
+      note = "The first \(look.frames.count) pictures are the screen \(ages.joined(separator: ", ")) ago, newest last.\n" + note
+    }
+    if !look.thumbnails.isEmpty { note = "The last \(look.thumbnails.count) small pictures are the other displays, only for looking.\n" + note }
+    // Pictures go only with the newest message. Old ones are out of date, and dropping them keeps
+    // the earlier text the same each time, which servers can reuse.
+    let current = Turn(role: .user, text: note, pictures: look.frames.map(\.jpeg) + look.thumbnails)
+    Log.shared.add(.request, "\(connection.name), \(look.frames.count) frames, \(turns.count / 2) earlier exchanges\n\(note)")
+
+    isThinking = true
+    defer { if mine == revision { isThinking = false } }
+    var reply = Reply()
+    var reader = ActionReader()
+    var skipping = false
+    var thought = ""
+    let began = ContinuousClock.now
+    var first = true
+
+    func take(_ items: [Result<Action, Problem>]) async throws {
+      for item in items {
+        try check(mine)
+        if skipping { return }
+        switch item {
+        case .failure(let problem):
+          reply.problems += 1
+          reply.results.append("not understood: \(problem.text)")
+          Log.shared.add(.problem, problem.text)
+        case .success(let action): skipping = try await run(action, look, &reply, mine)
+        }
+      }
+    }
+    for try await event in engine.reply(to: EngineRequest(system: system, turns: turns + [current])) {
+      try check(mine)
+      switch event {
+      case .thinking(let text): thought += text
+      case .retry(let count, let why): Log.shared.add(.info, "Try \(count + 1): \(why)")
+      case .usage(let use):
+        used.input += use.input
+        used.cached += use.cached
+        used.output += use.output
+        contextUsed = use.input + use.output
+        cost +=
+          (Double(use.input - use.cached) * connection.inputPrice + Double(use.cached) * connection.cachedPrice
+            + Double(use.output) * connection.outputPrice) / 1_000_000
+      case .text(let text):
+        if first {
+          first = false
+          latency = (ContinuousClock.now - began) / .seconds(1)
+        }
+        reply.text += text
+        if !skipping { try await take(reader.feed(text)) }
+      }
+    }
+    if skipping {
+      reply.results.append("skipped: anything you wrote after that step")
+    } else {
+      try await take(reader.finish())
+    }
+    if !thought.isEmpty { Log.shared.add(.thinking, thought) }
+    Log.shared.add(.model, reply.text + String(format: "\n(first words after %.2fs, %.2fs in all)", latency, (ContinuousClock.now - began) / .seconds(1)))
+    guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw Problem("\(connection.name) sent an empty reply.")
+    }
+    // A model that answers in plain sentences is talking to the person.
+    if reply.steps.isEmpty, reply.problems > 0, !reply.touched, reply.results.count == reply.problems, reply.text.contains(" ") {
+      let words = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !words.hasPrefix("{"), !words.hasPrefix("["), reply.problems <= 3 {
+        speak(words)
+        reply.problems = 0
+      }
+    }
+    return reply
+  }
+
+  /// Runs one step. Returns true when the rest of the reply should be skipped.
+  private func run(_ action: Action, _ look: Look, _ reply: inout Reply, _ mine: Int) async throws -> Bool {
+    let name = Self.describe(action)
+    do {
+      switch action {
+      case .say(let text):
+        speak(text)
+        return false
+      case .status(let text):
+        status = text
+        try nameTask(text)
+        return false
+      case .done(let words):
+        reply.done = .some(words)
+        return false
+      case .contextLeft:
+        let total = preferences.connection?.contextWindow ?? 0
+        reply.results.append("\(max(0, total - contextUsed)) of \(total) tokens are left.")
+        reply.wantsAnswer = true
+      case .newContext:
+        startNewWindow = true
+        reply.results.append("A new context window starts after this reply.")
+        reply.wantsAnswer = true
+      case .task(let task):
+        reply.results.append(try store.perform(task))
+        if case .activate(let id) = task { taskID = id }
+        if case .stop(let id, _) = task, id == taskID { taskID = nil }
+        reply.wantsAnswer = true
+      case .files(let file):
+        reply.results.append(try store.perform(file))
+        reply.wantsAnswer = true
+      case .history(let query):
+        reply.results.append(try store.perform(query))
+        reply.wantsAnswer = true
+      default:
+        if action.touchesMac, let picture = look.frames.last, reply.acted == nil, hands.userActed(since: picture.time) {
+          throw Problem("The person used the Mac after this picture was taken, so it is out of date. Look again.")
+        }
+        reply.steps.append(name)
+        Log.shared.add(.action, name)
+        let result = try await hands.perform(action, in: look)
+        try check(mine)
+        if action.touchesMac || { if case .display = action { true } else { false } }() {
+          reply.touched = true
+          reply.acted = ProcessInfo.processInfo.systemUptime
+        }
+        if case .sleep = action { reply.wantsAnswer = true }
+        if case .wait = action { reply.wantsAnswer = true }
+        reply.results.append("ok: \(name)\(result.isEmpty ? "" : ". \(result)")")
+        if !result.isEmpty { Log.shared.add(.result, result) }
+      }
+      return false
+    } catch let problem as Problem {
+      reply.problems += 1
+      reply.results.append("failed: \(name). \(problem.text)")
+      Log.shared.add(.problem, "\(name): \(problem.text)")
+      if action.touchesMac {
+        reply.acted = ProcessInfo.processInfo.systemUptime
+        reply.touched = true
+        return true
+      }
+      return false
+    }
+  }
+
+  private func nameTask(_ title: String) throws {
+    if taskID == nil { taskID = try store.addTask(title, state: .active).id }
+  }
+
+  /// Starts with an empty context, carrying over the request and what has happened lately.
+  private func renewWindow(_ connection: Connection) throws {
+    startNewWindow = false
+    let recent = turns.suffix(6).map { ($0.role == .user ? "Then: " : "You: ") + $0.text.prefix(600) }.joined(separator: "\n")
+    turns = [
+      Turn(role: .user, text: "This continues an earlier conversation.\nREQUEST: \(request)\n\nLATEST STEPS\n\(recent)"),
+      Turn(role: .assistant, text: "status \(status.isEmpty ? "Continuing" : status)"),
+    ]
+    window = try store.startWindow(model: connection.name)
+    contextUsed = 0
+    Log.shared.add(.info, "Started a new context window")
+  }
+
+  static func describe(_ action: Action) -> String {
+    func at(_ s: Spot) -> String {
+      func n(_ v: Double, _ relative: Bool) -> String { (relative && v >= 0 ? "+" : "") + (v == v.rounded() ? String(Int(v)) : String(v)) }
+      return "\(n(s.x, s.relativeX)),\(n(s.y, s.relativeY))"
+    }
+    func keys(_ c: Chord) -> String {
+      (Chord.Modifier.allCases.filter(c.modifiers.contains).map(\.rawValue) + (c.key.isEmpty ? [] : [c.key])).joined(separator: "+")
+    }
+    switch action {
+    case .move(let spot, _): return "move \(at(spot))"
+    case .angle(let degrees): return "angle \(Int(degrees))"
+    case .click(let button, let spot, let count):
+      return ["click", button == .left ? "" : button.rawValue, spot.map(at) ?? "", count > 1 ? "x\(count)" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    case .scroll(let dy, let dx): return dx == 0 ? "scroll \(Int(dy))" : "scroll \(Int(dy)),\(Int(dx))"
+    case .holdButton(let button): return "drag \(button.rawValue)"
+    case .confirm(let ms, let spot): return "confirm \(Int(ms)) \(at(spot))"
+    case .cancelConfirm: return "confirm cancel"
+    case .press(let chord): return "press \(keys(chord))"
+    case .hold(let chord): return "hold \(keys(chord))"
+    case .hotkey(let key): return "hotkey \(key.rawValue)"
+    case .text(let text): return "text \(text.prefix(80).replacingOccurrences(of: "\n", with: "\\n"))"
+    case .release: return "release"
+    case .sleep(let ms): return "sleep \(Int(ms))"
+    case .wait(let time): return "wait \(time)"
+    case .draw(let mark, _): return "draw \(mark.kind.rawValue)\(mark.id.map { " \($0)" } ?? "")"
+    case .erase(let id, _): return "erase \(id)"
+    case .clear: return "clear"
+    case .canvas: return "canvas"
+    case .ink: return "ink"
+    case .open(let app): return "open \(app)"
+    case .display(let number): return "display \(number)"
+    default: return String(describing: action).components(separatedBy: "(").first ?? "step"
+    }
+  }
+}

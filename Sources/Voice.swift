@@ -1,0 +1,287 @@
+import AVFoundation
+import Accelerate
+import Speech
+
+/// Loudness of the microphone from 0 to 1, quick to rise and slow to fall so it looks natural.
+final class LoudnessMeter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var level: Float = 0
+  var value: Float { lock.withLock { level } }
+  func reset() { lock.withLock { level = 0 } }
+  func measure(_ buffer: AVAudioPCMBuffer) {
+    guard let samples = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+    var rms: Float = 0
+    vDSP_rmsqv(samples[0], 1, &rms, vDSP_Length(buffer.frameLength))
+    let loud = min(1, max(0, (20 * log10(max(rms, 0.000_01)) + 52) / 38))
+    lock.withLock { level += (loud - level) * (loud > level ? 0.6 : 0.18) }
+  }
+}
+
+/// Puts phrases together into one request and decides when the speaker has finished.
+struct SpeechRequest: Equatable {
+  private(set) var settled = ""
+  private(set) var draft = ""
+  private(set) var heardAt = 0.0
+
+  var text: String { (settled + " " + draft).split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+  mutating func hear(_ words: String, final: Bool, at time: Double) {
+    guard !words.isEmpty || final else { return }
+    if final {
+      settled = (settled + " " + words).trimmingCharacters(in: .whitespaces)
+      draft = ""
+    } else {
+      draft = words
+    }
+    heardAt = time
+  }
+  /// The whole request once there has been enough silence, and then starts over.
+  mutating func finished(at time: Double, pause: Double) -> String? {
+    // Words that are still changing may mean the speaker is mid-sentence, so wait a little longer.
+    guard !text.isEmpty, time - heardAt >= (draft.isEmpty ? pause : pause * 1.8) else { return nil }
+    defer { self = SpeechRequest() }
+    return text
+  }
+
+  /// Words spoken to control OpenDive itself.
+  enum Control { case stop, pause, resume }
+  static func control(_ text: String) -> Control? {
+    let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+    switch words.filter({ !["please", "hey", "ok", "okay", "opendive", "open", "dive"].contains($0) }).joined(separator: " ") {
+    case "stop", "stop it", "stop now", "stop that", "cancel", "cancel that": return .stop
+    case "pause", "wait", "hold on", "wait a moment": return .pause
+    case "resume", "continue", "go on", "carry on", "keep going": return .resume
+    default: return nil
+    }
+  }
+  /// Whether the microphone probably picked up OpenDive's own voice.
+  static func isEcho(_ heard: String, of spoken: String) -> Bool {
+    func words(_ s: String) -> [String] { s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+    let (a, b) = (words(heard), Set(words(spoken)))
+    guard a.count >= 2, !b.isEmpty else { return false }
+    return Double(a.filter(b.contains).count) / Double(a.count) >= 0.75
+  }
+}
+
+/// Listens all the time while voice is on, turns speech into text on this Mac, and speaks replies.
+@MainActor final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+  enum State: Equatable {
+    case off, starting, listening, muted
+    case failed(String)
+  }
+  private(set) var state = State.off { didSet { if state != oldValue { onState?(state) } } }
+  var onState: ((State) -> Void)?
+  /// Words so far, then the full request once the speaker pauses.
+  var onDraft: ((String) -> Void)?
+  var onRequest: ((String) -> Void)?
+  let meter = LoudnessMeter()
+  var settings = VoiceSettings()
+
+  private var engine = AVAudioEngine()
+  private var analyzer: SpeechAnalyzer?
+  private var input: AsyncStream<AnalyzerInput>.Continuation?
+  private var reading: Task<Void, Never>?
+  private var ending: Task<Void, Never>?
+  private var request = SpeechRequest()
+  private var generation = 0
+  private let speaker = AVSpeechSynthesizer()
+  private var spoken = ""
+  private var spokeUntil = 0.0
+  private var changes: NSObjectProtocol?
+
+  override init() {
+    super.init()
+    speaker.delegate = self
+  }
+  var isOn: Bool { state != .off }
+  var isSpeaking: Bool { speaker.isSpeaking }
+
+  // MARK: Listening
+
+  func start() async {
+    guard state == .off || { if case .failed = state { true } else { false } }() else { return }
+    generation += 1
+    let mine = generation
+    state = .starting
+    do {
+      try await listen(mine)
+      guard mine == generation else { return }
+      state = .listening
+    } catch is CancellationError {} catch {
+      guard mine == generation else { return }
+      stopInput()
+      state = .failed(error.localizedDescription)
+      Log.shared.add(.problem, "Voice: \(error.localizedDescription)")
+    }
+  }
+  func stop() {
+    generation += 1
+    stopInput()
+    hush()
+    request = SpeechRequest()
+    state = .off
+  }
+  func setMuted(_ muted: Bool) {
+    guard state == .listening || state == .muted else { return }
+    state = muted ? .muted : .listening
+    request = SpeechRequest()
+    meter.reset()
+    if muted { onDraft?("") }
+  }
+  private func stopInput() {
+    if let changes { NotificationCenter.default.removeObserver(changes) }
+    changes = nil
+    if engine.isRunning { engine.stop() }
+    engine.inputNode.removeTap(onBus: 0)
+    input?.finish()
+    input = nil
+    reading?.cancel()
+    ending?.cancel()
+    if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+    analyzer = nil
+    meter.reset()
+  }
+
+  private func locale() async throws -> Locale {
+    guard SpeechTranscriber.isAvailable else { throw Problem("This Mac can't turn speech into text. You can still type or dictate.") }
+    let wanted = settings.language.isEmpty ? Locale.current : Locale(identifier: settings.language)
+    if let exact = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) { return exact }
+    let all = await SpeechTranscriber.supportedLocales
+    let code = wanted.language.languageCode
+    if let same = all.first(where: { $0.language.languageCode == code }) { return same }
+    throw Problem("Speech isn't available in \(wanted.localizedString(forIdentifier: wanted.identifier) ?? wanted.identifier).")
+  }
+
+  private func listen(_ mine: Int) async throws {
+    guard await AVCaptureDevice.requestAccess(for: .audio) else {
+      throw Problem("Allow the microphone for OpenDive in System Settings, Privacy & Security, Microphone.")
+    }
+    let transcriber = SpeechTranscriber(
+      locale: try await locale(), transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+      attributeOptions: [])
+    if let download = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+      Log.shared.add(.voice, "Downloading the speech model")
+      try await download.downloadAndInstall()
+    }
+    guard mine == generation else { throw CancellationError() }
+    engine = AVAudioEngine()
+    let node = engine.inputNode
+    if settings.cancelsEcho {
+      // Turns on echo cancellation. Keep other apps' sound at nearly full volume while it's on.
+      try? node.setVoiceProcessingEnabled(true)
+      node.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+    }
+    let format = node.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else { throw Problem("No microphone is connected.") }
+    // Voice processing can add channels. Only the first holds the cleaned-up voice.
+    guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
+      let wanted = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: mono),
+      let converter = AVAudioConverter(from: mono, to: wanted)
+    else { throw Problem("This microphone's sound format isn't supported.") }
+    let (stream, input) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(200))
+    self.input = input
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    self.analyzer = analyzer
+    try await analyzer.start(inputSequence: stream)
+    guard mine == generation else { throw CancellationError() }
+    let feed = MicrophoneFeed(converter: converter, mono: mono, wanted: wanted, meter: meter, out: input)
+    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.take(buffer) }
+    engine.prepare()
+    try engine.start()
+    Log.shared.add(.voice, "Listening")
+
+    reading = Task { [weak self] in
+      do {
+        for try await result in transcriber.results {
+          guard let self, self.generation == mine else { return }
+          self.heard(String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines), result.isFinal)
+        }
+      } catch {
+        guard let self, self.generation == mine else { return }
+        self.state = .failed(error.localizedDescription)
+      }
+    }
+    ending = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(80))
+        guard let self, self.generation == mine else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if self.state == .listening, let text = self.request.finished(at: now, pause: self.settings.pause) {
+          Log.shared.add(.voice, text)
+          self.onRequest?(text)
+        }
+      }
+    }
+    // Plugging in headphones changes the input format, so start again with the new one.
+    changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.generation == mine, self.isOn else { return }
+        let muted = self.state == .muted
+        self.generation += 1
+        self.stopInput()
+        self.state = .off
+        Task {
+          await self.start()
+          if muted { self.setMuted(true) }
+        }
+      }
+    }
+  }
+
+  private func heard(_ text: String, _ final: Bool) {
+    guard state == .listening else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if speaker.isSpeaking || now < spokeUntil, SpeechRequest.isEcho(text, of: spoken) { return }
+    if speaker.isSpeaking, text.split(separator: " ").count >= 2 || SpeechRequest.control(text) != nil { hush() }
+    request.hear(text, final: final, at: now)
+    onDraft?(request.text)
+  }
+
+  // MARK: Speaking
+
+  func say(_ text: String) {
+    guard settings.speaksReplies, !text.isEmpty else { return }
+    let words = AVSpeechUtterance(string: String(text.prefix(1_200)))
+    words.rate = Float(settings.rate)
+    words.voice = settings.voice.isEmpty ? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode()) : AVSpeechSynthesisVoice(identifier: settings.voice)
+    spoken = text
+    speaker.speak(words)
+  }
+  func hush() { speaker.stopSpeaking(at: .immediate) }
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    Task { @MainActor in self.spokeUntil = ProcessInfo.processInfo.systemUptime + 1.2 }
+  }
+  nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    Task { @MainActor in self.spokeUntil = ProcessInfo.processInfo.systemUptime + 0.6 }
+  }
+}
+
+/// Converts microphone sound for the speech model. Runs on the audio thread.
+private final class MicrophoneFeed: @unchecked Sendable {
+  let converter: AVAudioConverter
+  let mono: AVAudioFormat
+  let wanted: AVAudioFormat
+  let meter: LoudnessMeter
+  let out: AsyncStream<AnalyzerInput>.Continuation
+  init(converter: AVAudioConverter, mono: AVAudioFormat, wanted: AVAudioFormat, meter: LoudnessMeter, out: AsyncStream<AnalyzerInput>.Continuation) {
+    (self.converter, self.mono, self.wanted, self.meter, self.out) = (converter, mono, wanted, meter, out)
+  }
+  func take(_ buffer: AVAudioPCMBuffer) {
+    guard let source = buffer.floatChannelData,
+      let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: max(1, buffer.frameLength))
+    else { return }
+    single.frameLength = buffer.frameLength
+    single.floatChannelData![0].update(from: source[0], count: Int(buffer.frameLength))
+    meter.measure(single)
+    let room = AVAudioFrameCount(Double(buffer.frameLength) * wanted.sampleRate / mono.sampleRate) + 64
+    guard let result = AVAudioPCMBuffer(pcmFormat: wanted, frameCapacity: room) else { return }
+    var given = false
+    var error: NSError?
+    converter.convert(to: result, error: &error) { _, status in
+      status.pointee = given ? .noDataNow : .haveData
+      defer { given = true }
+      return given ? nil : single
+    }
+    if error == nil, result.frameLength > 0 { out.yield(AnalyzerInput(buffer: result)) }
+  }
+}

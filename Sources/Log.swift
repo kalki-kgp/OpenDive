@@ -17,7 +17,11 @@ final class Log: @unchecked Sendable {
       "\(time.formatted(.iso8601.time(includingFractionalSeconds: true)))  #\(request)  \(kind.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0))  \(text.replacingOccurrences(of: "\n", with: "\n    "))"
     }
   }
-  static let shared = Log(file: defaultFile)
+  #if TESTING
+    static let shared = Log(file: nil)
+  #else
+    static let shared = Log(file: defaultFile)
+  #endif
   static let defaultFile = URL.libraryDirectory.appending(path: "Logs/OpenDive/session.log")
 
   private let lock = NSLock()
