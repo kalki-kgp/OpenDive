@@ -80,6 +80,15 @@ struct Connection: Codable, Equatable, Identifiable {
     }
   }
 
+  /// SubQ's Savant always thinks, and refuses any temperature but 1. Asked for positions from 0 to
+  /// 1000 it missed most targets. In pixels it hit all of them.
+  static var savant: Connection {
+    Connection(
+      name: "SubQ Savant", url: "https://api.subq.ai/v1", model: "subq-savant-latest", key: .command("subq-key"),
+      coordinates: .pixels, thinking: .low, thinkingSwitch: .effort, contextWindow: 4_000_000, maxReplyTokens: 4_000,
+      temperature: 1, inputPrice: 0.1, cachedPrice: 0.01, outputPrice: 0.5)
+  }
+
   /// Connections this Mac is already set up for, offered on first launch.
   static func detected() -> [Connection] {
     var found: [Connection] = []
@@ -97,6 +106,7 @@ struct Connection: Codable, Equatable, Identifiable {
           style: .lines, contextWindow: 1_048_576, inputPrice: 1.4,
           cachedPrice: 0.26, outputPrice: 4.4))
     }
+    if (try? Shell.run("/bin/zsh", ["-lc", "command -v subq-key"])) != nil { found.append(savant) }
     found += LocalServer.models().map { folder in
       Connection(
         name: String(folder.lastPathComponent.split(separator: "-").prefix(2).joined(separator: " ")), kind: .local,

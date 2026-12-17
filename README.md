@@ -28,14 +28,15 @@ Press Control-Space, type or say what you want, and watch it work. Press Escape 
 | A model on this Mac | [oMLX](https://github.com/jundot/omlx) and a model that can read pictures. Load and unload it from the menu. |
 | Codex | The Codex command line, signed in. |
 
-The model has to accept pictures. I ran the four jobs in the practice window with two models on a 32 GB Mac:
+The model has to accept pictures. I ran the four jobs in the practice window with three models on a 32 GB MacBook Air:
 
 | Model | Finished | Time for each job |
 |---|---|---|
 | DeepSeek V4.1 Flash, hosted, one round | 4 of 4 | 2.5 to 10 seconds |
+| SubQ Savant 1.4, hosted, one round | 4 of 4 | 9 to 29 seconds |
 | Qwen4 35B at 2.5 bits, on the Mac, three rounds | 11 of 12 | 33 to 77 seconds |
 
-I measured DeepSeek before OpenDive used tool calls, and Qwen after. In the round Qwen missed, it set the volume to 68 when asked for about 70, then kept trying until OpenDive stopped it. Reading a new picture takes it about 10 seconds, which is most of the time.
+I measured DeepSeek before OpenDive used tool calls, and the other two after. In the round Qwen missed, it set the volume to 68 when asked for about 70, then kept trying until OpenDive stopped it. Those rounds came after hours of constant use, and the Air has no fan. In a separate test with made-up pictures, the same reply took 3.6 seconds at first and about 6 after five minutes without a break.
 
 The small local model also gets harder jobs wrong. Asked for 15% of 360, it pressed the buttons for a different sum.
 

@@ -522,7 +522,8 @@ struct Look {
     }
     let writing = (ContinuousClock.now - began) / .seconds(1) - latency
     speed = writing > 0.05 ? Double(written) / writing : 0
-    if !thought.isEmpty { Log.shared.add(.thinking, thought) }
+    // Some services scramble the thinking. That's one long word nobody can read.
+    if thought.contains(" ") { Log.shared.add(.thinking, thought) }
     Log.shared.add(.model, Turn(role: .assistant, text: reply.text, calls: reply.calls).plain + String(format: "\n(first words after %.2fs, %.2fs in all, %d tokens read, %d written)", latency, (ContinuousClock.now - began) / .seconds(1), read, written))
     if cut {
       if callsTools { (reply.calls, reply.answers) = Self.withoutRepeats(reply.calls, reply.answers) } else { reply.text = Self.withoutRepeats(reply.text) }

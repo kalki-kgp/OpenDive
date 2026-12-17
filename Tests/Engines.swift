@@ -81,6 +81,10 @@ func testEngines() async throws {
   expectEqual(messages?.count, 2, "system then user")
   expectEqual((messages?[1]["content"] as? [[String: Any]])?.count, 2, "picture then text")
   expectEqual((body["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"], false, "thinking is off")
+  let savant = ChatEngine(connection: .savant, base: URL(string: "https://example.com")!, model: "m", key: nil).body(EngineRequest(system: "s", turns: [picture]))
+  expectEqual(savant["temperature"] as? Double, 1, "Savant refuses any other temperature")
+  expectEqual(savant["reasoning_effort"] as? String, "low", "Savant can't stop thinking, so it thinks little")
+  expect(savant["chat_template_kwargs"] == nil, "only one way of setting thinking is sent")
 
   // Addresses
   expectProblem("plain http to another machine") {
